@@ -46,6 +46,12 @@ for(const [id,def] of Object.entries({art:72,density:26,speed:75,opacity:55,size
   };
 }
 $("size").oninput();
+$("scaleMode").value = localStorage.gal_scale || "lite";
+$("scaleMode").onchange = () => localStorage.gal_scale = $("scaleMode").value;
+$("studyBtn").onclick = $("studySettings").onclick = async () => {
+  const res = await api("/api/study", {});
+  toast(res.message, 5000);
+};
 $("autoBackup").checked=localStorage.gal_auto==="1";
 $("autoBackup").onchange=()=>localStorage.gal_auto=$("autoBackup").checked?"1":"0";
 function compact(on){
@@ -557,7 +563,7 @@ async function launchGame(id, ev) {
   if (!game?.ready) return directory(id,false);
   if (busy.has(id)) return;
   busy.add(id);
-  const res = await api("/api/launch", { id, minimize_launcher: minimizeOnLaunch, auto_backup: $("autoBackup").checked });
+  const res = await api("/api/launch", { id, minimize_launcher: minimizeOnLaunch, scaling: $("scaleMode").value, auto_backup: $("autoBackup").checked });
   busy.delete(id);
   toast(res.message || (res.ok ? "已启动" : "启动失败"));
   if (res.game) {

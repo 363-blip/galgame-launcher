@@ -1,0 +1,239 @@
+"""Optional Magpie integration for the portable Windows launcher."""
+import ctypes as c
+from ctypes import wintypes as w
+import json
+import os
+from pathlib import Path
+import subprocess
+import threading
+import time
+
+BASE = Path(__file__).resolve().parent
+TOOL = BASE.parent / "Tools" / "Magpie"
+LOG = BASE / "scaling.log"
+LOCK = threading.Lock()
+BUSY = threading.Event()
+u, k = c.WinDLL("user32"), c.WinDLL("kernel32")
+k.OpenProcess.restype = w.HANDLE
+k.CloseHandle.argtypes = [w.HANDLE]
+k.QueryFullProcessImageNameW.argtypes = [w.HANDLE,w.DWORD,w.LPWSTR,c.POINTER(w.DWORD)]
+k.WaitForSingleObject.argtypes = [w.HANDLE,w.DWORD]
+u.GetForegroundWindow.restype = w.HWND
+u.GetWindowThreadProcessId.argtypes = [w.HWND,c.POINTER(w.DWORD)]
+u.GetClassNameW.argtypes = [w.HWND,w.LPWSTR,c.c_int]
+u.GetClientRect.argtypes = [w.HWND,c.POINTER(w.RECT)]
+u.GetWindowRect.argtypes = [w.HWND,c.POINTER(w.RECT)]
+u.MonitorFromWindow.argtypes = [w.HWND,w.DWORD]
+u.MonitorFromWindow.restype = w.HANDLE
+u.GetMonitorInfoW.argtypes = [w.HANDLE,c.c_void_p]
+u.IsZoomed.argtypes = [w.HWND]
+u.IsIconic.argtypes = [w.HWND]
+u.PostMessageW.argtypes = [w.HWND,w.UINT,w.WPARAM,w.LPARAM]
+u.FindWindowW.restype = w.HWND
+u.SetThreadDpiAwarenessContext.argtypes = [c.c_void_p]
+u.SetThreadDpiAwarenessContext.restype = c.c_void_p
+ENUM = c.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
+PREFIX = "Galgame · "
+MODE = "Galgame · 轻量 2x"
+PRESETS = {"lite": MODE, "quality": "Galgame_CuNNy_4x24 (推荐)", "simple": "Lanczos"}
+EXCLUDE = {"launcher.exe","unitycrashhandler64.exe","uninst.exe","bootmenu.exe","magpie.exe","setup.exe"}
+
+
+def log(text):
+    try:
+        if LOG.exists() and LOG.stat().st_size > 128000:
+            LOG.replace(LOG.with_suffix(".previous.log"))
+        with LOG.open("a",encoding="utf8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + str(text) + "\n")
+    except OSError:
+        pass
+
+
+def pid_for(hwnd):
+    pid=w.DWORD()
+    u.GetWindowThreadProcessId(hwnd,c.byref(pid))
+    return pid.value
+
+
+def path_for(pid):
+    handle=k.OpenProcess(0x1000,False,pid)
+    if not handle:
+        return None
+    try:
+        buf=c.create_unicode_buffer(32768)
+        n=w.DWORD(len(buf))
+        if k.QueryFullProcessImageNameW(handle,0,buf,c.byref(n)):
+            return Path(buf.value)
+    finally:
+        k.CloseHandle(handle)
+
+
+def windows(pid=None):
+    result=[]
+    @ENUM
+    def cb(h,_):
+        number=pid_for(h)
+        if pid is None or pid==number:
+            result.append((h,number))
+        return True
+    u.EnumWindows(cb,0)
+    return result
+
+
+def magpie_open():
+    found=set()
+    for h,pid in windows():
+        if pid in found:
+            continue
+        found.add(pid)
+        path=path_for(pid)
+        if path and path.name.lower()=="magpie.exe":
+            return True
+    return False
+
+
+def quit_owned(proc):
+    if proc.poll() is not None:
+        return
+    msg=u.RegisterWindowMessageW("WM_MAGPIE_QUIT")
+    if msg:
+        for h,_ in windows(proc.pid):
+            u.PostMessageW(h,msg,0,0)
+    try:
+        proc.wait(5)
+    except subprocess.TimeoutExpired:
+        log("Magpie 未响应正常退出请求，已保留托盘实例")
+
+
+def settings(config):
+    # Keep user presets and all unrelated profiles.
+    modes=config["scalingModes"]
+    if not any(m["name"]==MODE for m in modes):
+        modes.append(dict(name=MODE,effects=[
+            dict(name=r"CuNNy2\CuNNy-fast-NVL"),
+            dict(name="Lanczos",scalingType=1,scale={"x":1.0,"y":1.0})]))
+    config["shortcuts"].update(scale=3137,toolbar=3140)
+    config.update(showNotifyIcon=True,alwaysRunAsAdmin=False)
+    return config
+
+
+def save(file, config):
+    tmp=file.with_suffix(".launcher.tmp")
+    tmp.write_text(json.dumps(config,ensure_ascii=False,indent=4),encoding="utf8")
+    os.replace(tmp,file)
+
+
+def configure(path, cls, preset):
+    cfg=TOOL/"config/config.json"
+    data=settings(json.loads(cfg.read_text("utf-8-sig")))
+    modes=data["scalingModes"]
+    index=next(i for i,m in enumerate(modes) if m["name"]==PRESETS[preset])
+    for effect in modes[index]["effects"]:
+        if not (TOOL/"effects"/(effect["name"]+".hlsl")).is_file():
+            raise FileNotFoundError(effect["name"])
+    profiles=data["profiles"]
+    profiles[:]=[p for p in profiles if not p.get("name","").startswith(PREFIX+"临时 / ")]
+    if any(p.get("pathRule","").casefold()==str(path).casefold() and p.get("classNameRule")==cls for p in profiles):
+        log("保留用户已有的同名窗口配置")
+        return False
+    profiles.append(dict(profiles[0],name=PREFIX+"临时 / "+path.stem,packaged=False,
+        pathRule=str(path),classNameRule=cls,launcherPath="",launchParameters="",
+        autoScale=1,scalingMode=index,captureMethod=0,multiMonitorUsage=0,
+        frameRateLimiterEnabled=True,maxFrameRate=60.0,croppingEnabled=False,
+        graphicsCardId=dict(idx=-1,vendorId=0,deviceId=0)))
+    save(cfg,data)
+    return True
+
+
+def cleanup():
+    cfg=TOOL/"config/config.json"
+    data=json.loads(cfg.read_text("utf-8-sig"))
+    data["profiles"]=[p for p in data["profiles"] if not p.get("name","").startswith(PREFIX+"临时 / ")]
+    save(cfg,data)
+
+
+class Monitor(c.Structure):
+    _fields_=[("size",w.DWORD),("screen",w.RECT),("work",w.RECT),("flags",w.DWORD)]
+
+
+def candidate(root):
+    h=u.GetForegroundWindow()
+    if not h or u.IsIconic(h) or u.IsZoomed(h):
+        return
+    pid=pid_for(h)
+    path=path_for(pid)
+    if not path or path.parent!=root or path.name.lower() in EXCLUDE:
+        return
+    cls=c.create_unicode_buffer(256)
+    if not u.GetClassNameW(h,cls,256) or cls.value in ("#32770","ConsoleWindowClass"):
+        return
+    box=w.RECT()
+    info=Monitor()
+    info.size=c.sizeof(info)
+    if not u.GetClientRect(h,c.byref(box)) or not u.GetMonitorInfoW(u.MonitorFromWindow(h,2),c.byref(info)):
+        return
+    width=info.screen.right-info.screen.left
+    height=info.screen.bottom-info.screen.top
+    if box.right < 600 or box.bottom < 350 or box.right>=width or box.bottom>=height:
+        return
+    return h,pid,path,cls.value,box.right,box.bottom
+
+
+def watch(root, preset):
+    owned=None
+    generated=False
+    game_handle=None
+    try:
+        u.SetThreadDpiAwarenessContext(-4)
+        if magpie_open():
+            log("发现手动打开的 Magpie，未接管，请用快捷键缩放")
+            return
+        last=None
+        count=0
+        for _ in range(150):
+            time.sleep(.4)
+            hit=candidate(root)
+            count=count+1 if hit and hit==last else 0
+            last=hit
+            if count>=3:
+                break
+        else:
+            log("60 秒内没有符合条件的前台游戏窗口")
+            return
+        h,pid,path,cls,width,height=hit
+        game_handle=k.OpenProcess(0x100000,False,pid)
+        if not game_handle or magpie_open() or candidate(root)!=hit:
+            return
+        generated=configure(path,cls,preset)
+        owned=subprocess.Popen([str(TOOL/"Magpie.exe"),"-t"],cwd=str(TOOL))
+        log(f"已启动 Magpie {path.name} {cls} {width}x{height} {preset}")
+        while k.WaitForSingleObject(game_handle,1500)==258:
+            if owned.poll() is not None:
+                break
+    except Exception as exc:
+        log(exc)
+    finally:
+        try:
+            if game_handle:
+                k.CloseHandle(game_handle)
+            if owned:
+                quit_owned(owned)
+            if generated and (not owned or owned.poll() is not None):
+                cleanup()
+        except Exception as exc:
+            log(exc)
+        BUSY.clear()
+        LOCK.release()
+
+
+def start(game,preset):
+    if preset not in PRESETS or game.get("launch_type")=="ppsspp":
+        return ""
+    root=Path(game.get("workdir") or os.path.dirname(game.get("launch_target","")))
+    if not root.is_absolute() or not root.is_dir() or not (TOOL/"Magpie.exe").is_file():
+        return " · 缺少超分工具或游戏目录"
+    if not LOCK.acquire(False):
+        return " · 超分正在服务其他游戏"
+    BUSY.set()
+    threading.Thread(target=watch,args=(root.resolve(),preset),daemon=False).start()
+    return " · 等待窗口化游戏"

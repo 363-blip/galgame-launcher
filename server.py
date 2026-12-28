@@ -1,4 +1,5 @@
 import snapshots
+import scaling
 import ctypes
 import ctypes.wintypes
 import io
@@ -496,7 +497,7 @@ def scan_new_games(root_dir=None):
     scan_root = root_dir if (root_dir and os.path.isdir(root_dir)) else GALGAME_ROOT
     games = load_games()
     known_dirs = {os.path.normcase(os.path.normpath(g.get("workdir", ""))) for g in games if g.get("workdir")}
-    ignore_top = {"launcher", "_补丁与压缩包备份", "covers", "heroes", "$recycle.bin", "system volume information"}
+    ignore_top = {"tools", "launcher", "_补丁与压缩包备份", "covers", "heroes", "$recycle.bin", "system volume information"}
     found = []
     if not os.path.isdir(scan_root):
         return found, 0
@@ -562,6 +563,23 @@ def scan_new_games(root_dir=None):
 
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     return found, elapsed_ms
+
+
+STUDY_LOCK = threading.Lock()
+study_process = None
+
+
+def open_study():
+    global study_process
+    with STUDY_LOCK:
+        hwnd = user32.FindWindowW("TkTopLevel", "日语查词 · 千恋万花")
+        if hwnd:
+            user32.ShowWindow(hwnd, SW_RESTORE)
+            user32.SetForegroundWindow(hwnd)
+        elif study_process is None or study_process.poll() is not None:
+            pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+            study_process = subprocess.Popen([pythonw, os.path.join(BASE_DIR, "study.pyw")], cwd=BASE_DIR)
+    return "千恋＊万花 · 游戏里按 J，等台词显示完整后按 Alt + F8"
 
 
 class LauncherHandler(BaseHTTPRequestHandler):
@@ -688,9 +706,16 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 snapshots.restore(game, body["version"])
             return self._send_json({"ok": True, "versions": snapshots.history(game)})
 
+        if path == "/api/study":
+            return self._send_json({"ok": True, "message": open_study()})
+
         if path == "/api/launch":
             min_win = body.get("minimize_launcher", True)
             ok, msg, game = launch_game_by_id(body.get("id", ""), minimize_launcher=bool(min_win), auto=bool(body.get("auto_backup")))
+            if ok and game:
+                preset = body.get("scaling")
+                if isinstance(preset, str):
+                    msg += scaling.start(game, preset)
             return self._send_json({"ok": ok, "message": msg, "game": game})
 
         if path == "/api/open_dir":
@@ -892,7 +917,7 @@ def start_server(port=DEFAULT_PORT, auto_exit=False):
             missing_streak = 0
             while True:
                 recent_hb = (time.time() - LAST_HEARTBEAT) < 12
-                if recent_hb or ACTIVE or _launcher_window_exists():
+                if recent_hb or ACTIVE or scaling.BUSY.is_set() or _launcher_window_exists():
                     missing_streak = 0
                 else:
                     missing_streak += 1
