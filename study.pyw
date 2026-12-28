@@ -2,7 +2,10 @@
 import ctypes as c
 from ctypes import wintypes as w
 from pathlib import Path
-import queue
+from learning import PROFILES, SENREN, targets, remember, vocabulary
+import json
+from datetime import datetime
+import sqlite3
 import subprocess
 import threading
 import tkinter as tk
@@ -12,13 +15,15 @@ from scaling import u,k,pid_for,path_for,windows
 u.IsWindowVisible.argtypes=[w.HWND]
 
 HERE=Path(__file__).resolve().parent
-TARGET=Path("E:/steam/steamapps/common/SenrenBanka/SenrenBanka.exe")
+TARGETS=targets(json.loads((HERE/"games.json").read_text("utf-8-sig")))
+last_game=None
+last_source=None
+u.GetWindowTextW.argtypes=[w.HWND,w.LPWSTR,c.c_int]
 BG="#17172a"
 PANEL="#292943"
 FG="#f8f6ff"
 DIM="#c3c5dd"
 ROSE="#ffabc9"
-events=queue.Queue()
 busy=threading.Event()
 lexicon={}
 for line in (HERE/"words.tsv").read_text("utf-8-sig").splitlines():
@@ -31,38 +36,51 @@ for line in (HERE/"words.tsv").read_text("utf-8-sig").splitlines():
 def game_window():
     # The helper may be in front; find the real game surface by its process.
     u.SetThreadDpiAwarenessContext(-4)
-    best=None
+    candidates=[]
+    foreground=u.GetForegroundWindow()
     for h,pid in windows():
         if not u.IsWindowVisible(h) or u.IsIconic(h):
             continue
         box=w.RECT()
-        if not u.GetClientRect(h,c.byref(box)) or box.right<500 or box.bottom<260:
+        if not u.GetClientRect(h,c.byref(box)) or box.right<480 or box.bottom<260:
             continue
-        if path_for(pid)==TARGET:
-            if best is None or box.right*box.bottom>best[0]:
-                best=(box.right*box.bottom,h,box.bottom)
-    if not best:
-        raise ValueError("请先打开《千恋＊万花》并还原游戏窗口。")
-    return best[1:]
+        game=TARGETS.get(path_for(pid))
+        if not game:
+            continue
+        if game=="amagami_psp":
+            title=c.create_unicode_buffer(512)
+            u.GetWindowTextW(h,title,len(title))
+            if "ULJS00339" not in title.value.upper().replace("-",""):
+                continue
+        candidates.append((h==foreground,box.right*box.bottom,h,box.bottom,game,pid))
+    if not candidates:
+        raise ValueError("未找到支持的游戏，请还原窗口。PSP 需标题含 ULJS00339。")
+    if len({x[-1] for x in candidates})>1 and not max(candidates)[0]:
+        raise ValueError("多个游戏正在运行，请切回目标游戏按快捷键。")
+    return max(candidates)[2:]
 
 
-def recognize():
-    h,height=game_window()
-    if path_for(pid_for(h))!=TARGET:
+def recognize(lang="ja",wide=False):
+    h,height,game,pid=game_window()
+    if pid_for(h)!=pid or TARGETS.get(path_for(pid))!=game:
         raise ValueError("游戏窗口已改变，请再试一次。")
-    proc=subprocess.run([str(HERE/"Dialogue.exe"),str(h),str(height)],
+    area="wide" if wide else ("default" if game==SENREN else "standard")
+    proc=subprocess.run([str(HERE/"Dialogue.exe"),str(h),str(height),lang,area],
                         capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW,timeout=7)
     if proc.returncode:
-        raise ValueError("无法读取游戏窗口。请等画面稳定后再按 Alt + F8。")
+        raise ValueError("无法读取游戏窗口。请等画面稳定后再试。")
     out=proc.stdout.decode("utf8").strip()
     problems={"BLANK":"游戏渲染画面是空白的。请还原窗口并等画面出现。",
-              "NO_ENGINE":"Windows 缺少日语 OCR 组件。",
-              "NO_TEXT":"对白区没有读到文字。请按 J 切换日文，等台词显示完整后重试。"}
+              "NO_ENGINE":"Windows 缺少对应语言的 OCR 组件。",
+              "NO_TEXT":"对白区没有读到文字。请等文字显示完整，或试试扩大范围。"}
     if out in problems:
         raise ValueError(problems[out])
     lines=[]
     for line in out.splitlines():
         value,*parts=line.split("\t")
+        if lang=="zh":
+            lines.append(dict(text=value,tokens=[]))
+            continue
         # Prefer whole dictionary words, keeping Windows tokens for unknown terms.
         known=sorted((word for word in lexicon if len(word)>1 and word in value),
                      key=lambda word:(value.find(word),-len(word)))
@@ -73,43 +91,86 @@ def recognize():
         lines.append(dict(text=value,tokens=labels))
     if not lines:
         raise ValueError("没读到对白，请等待文字显示完整再试。")
-    return lines
+    return (game,pid,h),lines
 
 
-def capture():
+def capture(lang,wide):
     try:
-        events.put(("result",recognize()))
+        source,lines=recognize(lang,wide)
+        root.after(0,display,source,lang,lines)
+    except subprocess.TimeoutExpired:
+        root.after(0,failed,"读取超时，请等台词显示完整后重试。")
     except Exception as exc:
-        events.put(("error",str(exc)[:140]))
-    finally:
-        busy.clear()
+        root.after(0,failed,str(exc)[:140])
 
 
-def request_capture():
+def failed(message):
+    busy.clear()
+    status.config(text=message)
+    result.config(text="识别失败，已有内容没有更新。")
+
+
+def request_capture(lang="ja"):
     if busy.is_set():
         return
     busy.set()
-    events.put(("status","正在本机识别日文…"))
-    threading.Thread(target=capture,daemon=True).start()
+    status.config(text="正在本机读取游戏对白…")
+    threading.Thread(target=capture,args=(lang,expanded.get()),daemon=True).start()
 
 
 def hotkey():
+    actions={31:("Alt + F8",0x4001,0x77,request_capture),
+             32:("",0x4003,0x77,request_capture),
+             33:("Alt + F7",0x4001,0x76,lambda:request_capture("zh")),
+             34:("Alt + F9",0x4001,0x78,star)}
     active=[]
-    for key,mods in [(31,0x4001),(32,0x4003)]:
-        if u.RegisterHotKey(None,key,mods,0x77):
+    missing=[]
+    for key,(name,mods,code,_) in actions.items():
+        if u.RegisterHotKey(None,key,mods,code):
             active.append(key)
-    if 31 not in active:
-        events.put(("error","Alt + F8 已被占用，请点击「识别当前台词」。"))
+        elif name:
+            missing.append(name)
+    if missing:
+        root.after(0,lambda:notice.config(text="、".join(missing)+" 已占用，请点击对应按钮。"))
     if not active:
         return
     msg=w.MSG()
     try:
         while u.GetMessageW(c.byref(msg),None,0,0)>0:
-            if msg.message==0x0312:
-                request_capture()
+            if msg.message==0x0312 and msg.wParam in active:
+                root.after(0,actions[msg.wParam][3])
     finally:
         for key in active:
             u.UnregisterHotKey(None,key)
+
+
+def star():
+    word=entry.get().strip()
+    kana,meaning=lexicon.get(word,("",""))
+    try:
+        saved=remember(word,kana,meaning,text.get("1.0","end").strip(),PROFILES[last_game][0] if last_game else "")
+        status.config(text=word+(" · 已收藏" if saved else " · 已在生词本中"))
+    except (ValueError, sqlite3.Error) as exc:
+        status.config(text=str(exc))
+
+
+def notebook():
+    win=tk.Toplevel(root,bg=BG)
+    win.title("生词本 · 本机保存")
+    view=tk.Text(win,width=49,height=20,wrap="char",font=("Meiryo",11),bg=PANEL,fg=FG,padx=15,pady=15)
+    view.pack(fill="both",expand=True)
+    view.tag_config("word",foreground=ROSE)
+    try:
+        rows=vocabulary()
+    except sqlite3.Error as exc:
+        view.insert("end","生词本暂时无法读取："+str(exc))
+        return
+    if not rows:
+        view.insert("end","悬停词块后按 Alt + F9 或点「收藏」。")
+    for term,kana,meaning,example,game,added in rows:
+        view.insert("end",term+"   "+kana+"   "+meaning+"\n","word")
+        view.insert("end",example+"\n"+game+"   "+added[:10]+"\n\n")
+    view.config(state="disabled")
 
 
 def lookup(word):
@@ -145,25 +206,34 @@ def show_lines(lines):
         b.grid(row=i//4,column=i%4,sticky="ew",padx=2,pady=2)
         b.bind("<Enter>",lambda e,t=word:lookup(t))
     status.config(text="悬停词块查词，或用鼠标选中识别出的文字。" if lines else "请先让游戏显示完整的日文对白。")
-    if not any("ぁ" <= ch <= "ヿ" for line in lines for ch in line["text"]):
-        status.config(text="未检测到假名。如果是中文，请回到游戏按 J 后重新识别。")
+    if lines and not any("ぁ" <= ch <= "ヿ" for line in lines for ch in line["text"]):
+        status.config(text="未检测到假名。请确认画面显示的是日语。")
     result.config(text="仅点击「有道日汉」时向有道发送输入框中的词。")
 
 
-def pump():
-    while not events.empty():
-        kind,data=events.get()
-        if kind=="result":
-            show_lines(data)
-        else:
-            status.config(text=data)
-            if kind=="error":result.config(text="未更新，保留上次识别结果。")
-        if kind in ("result","error"):
-            root.deiconify()
-            root.lift()
-            root.attributes("-topmost",True)
-            root.after(1800,lambda:root.attributes("-topmost",False))
-    root.after(250,pump)
+def display(source,lang,lines):
+    global last_game,last_source
+    busy.clear()
+    game=source[0]
+    changed=source!=last_source
+    last_game=game
+    last_source=source
+    heading.config(text=PROFILES[game][0]+"   /   中日学习")
+    hint.config(text=PROFILES[game][2])
+    stamp=datetime.now().strftime("%H:%M:%S")
+    cn.delete("1.0","end")
+    if lang=="ja":
+        translation.config(text="中文 · 保持同一句切到中文，再按 Alt + F7。")
+        show_lines(lines)
+        jp.config(text="日文   "+stamp)
+    else:
+        if changed:
+            show_lines([])
+            jp.config(text="日文 · 尚未读取")
+        translation.config(text="中文   "+stamp)
+        cn.insert("end","\n".join(x["text"] for x in lines))
+        status.config(text="两次读取独立，请确认游戏没有推进到下一句。")
+    # Keep the game focused, including when the helper is minimized.
 
 
 def button(parent,title,fn):
@@ -177,10 +247,10 @@ def selected(event):
 
 
 def main():
-    global root,status,entry,text,result,tokens
+    global root,status,entry,text,result,tokens,heading,hint,expanded,translation,jp,notice,cn
     u.SetThreadDpiAwarenessContext(-4)
     root=tk.Tk()
-    root.title("日语查词 · 千恋万花")
+    root.title("中日学习 · Galgame")
     root.iconbitmap(str(HERE/"icon_custom_q.ico"))
     root.config(bg=BG,padx=20,pady=16)
     root.minsize(490,540)
@@ -188,18 +258,27 @@ def main():
         widget=tk.Label(root,text=title,bg=BG,fg=color,anchor="w",justify="left",wraplength=515,font=("Microsoft YaHei UI",size))
         widget.pack(fill="x",pady=4)
         return widget
-    label("千恋＊万花   /   日语查词",15,ROSE)
-    label("① 游戏里按 J 看日文，按 C 看中文。",11)
-    label("② 日文显示完整后按 Alt + F8，或点下方按钮。",11)
-    label("③ 鼠标停在下方词块上，查看读音和中文释义。",11)
-    go=button(root,"识别当前台词     Alt + F8",request_capture)
-    go.config(bg="#844472",font=("Microsoft YaHei UI",11,"bold"))
-    go.pack(fill="x",pady=6)
-    status=label("",10,DIM)
+    heading=label("中日学习   /   自动匹配游戏",15,ROSE)
+    hint=label("《千恋＊万花》按 J 看日文，按 C 看中文。其他游戏用自身语言设置。")
+    label("① 等台词显示完整，读取日文。② 悬停词块或选中文字。",10,DIM)
+    row=tk.Frame(root,bg=BG)
+    row.pack(fill="x",pady=6)
+    go=button(row,"读日文   Alt + F8",request_capture)
+    go.config(bg="#844472")
+    go.pack(side="left",expand=True,fill="x")
+    button(row,"读中文   Alt + F7",lambda:request_capture("zh")).pack(side="left",expand=True,fill="x",padx=5)
+    expanded=tk.BooleanVar(value=False)
+    tk.Checkbutton(row,text="扩大范围",variable=expanded,bg=BG,fg=FG,selectcolor=PANEL,
+                   activebackground=PANEL,activeforeground=FG).pack(side="right")
+    status=label("按需识别 · 不会自动翻译或推进剧情。",10,DIM)
+    jp=label("日文 · 尚未读取",9,ROSE)
     text=tk.Text(root,height=3,width=38,bg=PANEL,fg=FG,insertbackground=FG,
                  font=("Meiryo",12),wrap="char",relief="flat",padx=10,pady=9)
     text.pack(fill="both",expand=True,pady=6)
     text.bind("<ButtonRelease-1>",selected)
+    translation=label("中文 · 保持同一句切到中文，再按 Alt + F7。",10,DIM)
+    cn=tk.Text(root,height=2,width=38,bg=PANEL,fg=FG,insertbackground=FG,wrap="char",font=("Microsoft YaHei UI",11),relief="flat",padx=10,pady=6)
+    cn.pack(fill="both",expand=True,pady=4)
     tokens=tk.Frame(root,bg=BG)
     tokens.pack(fill="x")
     for i in range(4):tokens.columnconfigure(i,weight=1,uniform="token")
@@ -211,11 +290,13 @@ def main():
     button(row,"本地查词",lambda:lookup(entry.get())).pack(side="left",padx=4)
     button(row,"有道日汉",online).pack(side="left")
     result=label("",11,ROSE)
-    label("截图只在本机内存处理。关闭本窗口即停止识别快捷键。",9,DIM)
-    status.config(text="等待识别 · 请先让游戏显示日文对白")
+    row=tk.Frame(root,bg=BG)
+    row.pack(fill="x",pady=5)
+    button(row,"收藏   Alt + F9",star).pack(side="left")
+    button(row,"生词本",notebook).pack(side="left",padx=6)
+    notice=label("只读取游戏窗口。关闭助手即释放快捷键。",9,DIM)
     result.config(text="可手动输入日语。仅点「有道日汉」时联网查询该词。")
-    threading.Thread(target=hotkey,daemon=True).start()
-    pump()
+    root.after(100,lambda:threading.Thread(target=hotkey,daemon=True).start())
     root.mainloop()
 
 

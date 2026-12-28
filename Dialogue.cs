@@ -62,15 +62,18 @@ class Dialogue {
     }
 
     // Keep the scene and the bottom control strip out of the OCR input.
-    static void Read(SoftwareBitmap source, int clientHeight) {
+    static void Read(SoftwareBitmap source, int clientHeight, bool chinese, string area) {
         int width=source.PixelWidth,height=source.PixelHeight;
         var bytes=new byte[width*height*4];
         var raw=new Windows.Storage.Streams.Buffer((uint)bytes.Length);
         source.CopyToBuffer(raw);
         using(var reader=Windows.Storage.Streams.DataReader.FromBuffer(raw)) reader.ReadBytes(bytes);
         int h=Math.Min(clientHeight,height);
-        int left=(int)(width*.219), right=(int)(width*.927);
-        int top=height-(int)(h*.241), bottom=height-(int)(h*.053);
+        bool wide=area=="wide", standard=area=="standard";
+        int left=(int)(width*(wide ? .02 : standard ? .055 : .219));
+        int right=(int)(width*(wide ? .98 : standard ? .945 : .927));
+        int top=height-(int)(h*(wide ? .50 : standard ? .32 : .241));
+        int bottom=height-(int)(h*(wide ? .008 : standard ? .028 : .053));
         int max=0,min=255;
         for(int y=top;y<bottom;y++) for(int x=left;x<right;x++) {
             int i=4*(y*width+x);
@@ -78,11 +81,12 @@ class Dialogue {
             max=Math.Max(max,b);min=Math.Min(min,b);
         }
         if(max-min<25) {Console.WriteLine("BLANK");return;}
-        var engine=OcrEngine.TryCreateFromLanguage(new Language("ja-JP"));
+        var engine=OcrEngine.TryCreateFromLanguage(new Language(chinese ? "zh-Hans-CN" : "ja-JP"));
         if(engine==null) { Console.WriteLine("NO_ENGINE");return; }
-        var words=new WordsSegmenter("ja-JP");
-        int zoom=width<1200 ? 2 : 1;
+        var words=chinese ? null : new WordsSegmenter("ja-JP");
+        int zoom=width<1000 ? 2 : 1;
         int w=(right-left)*zoom, size=(bottom-top)*zoom;
+        string fallback=null;
         foreach(int threshold in new int[] {199,161,0}) {
             var pixels=new byte[w*size];
             for(int y=0;y<size;y++) for(int x=0;x<w;x++) {
@@ -98,21 +102,28 @@ class Dialogue {
                 foreach(var line in result.Lines) {
                     var t=String.Concat(line.Words.Select(word=>word.Text)).Trim();
                     if(!t.Any(ch=>ch>=0x3040 && ch<=0x9fff)) continue;
+                    if(chinese) { output.AppendLine(t); continue; }
                     output.Append(t).Append("\t").AppendLine(String.Join("\t",words.GetTokens(t).Select(x=>x.Text)));
                 }
                 if(output.Length>0) {
-                    Console.Write(output.ToString());
+                    var text=output.ToString();
+                    // A name alone is not a successful Japanese dialogue capture.
+                    if (!chinese && !text.Split('\n').Any(l=>l.Split('\t')[0].Any(ch=>ch>=0x3041 && ch<=0x30ff))) {
+                        if(fallback==null || text.Length>fallback.Length) fallback=text;
+                        continue;
+                    }
+                    Console.Write(text);
                     return;
                 }
             }
         }
-        Console.WriteLine("NO_TEXT");
+        Console.WriteLine(fallback ?? "NO_TEXT");
     }
     [MTAThread]
     static int Main(string[] args) {
         Console.OutputEncoding=new UTF8Encoding(false);
         try {
-            using(var image=Grab(new IntPtr(long.Parse(args[0])))) Read(image,int.Parse(args[1]));
+            using(var image=Grab(new IntPtr(long.Parse(args[0])))) Read(image,int.Parse(args[1]),args.Length>2 && args[2]=="zh",args.Length>3 ? args[3] : "default");
             return 0;
         } catch(Exception ex) {
             Console.Error.WriteLine(ex.ToString());

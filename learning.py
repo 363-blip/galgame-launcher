@@ -1,0 +1,67 @@
+"""Game-specific window matching and offline vocabulary."""
+from pathlib import Path
+import sqlite3
+from datetime import datetime
+
+HERE = Path(__file__).resolve().parent
+SENREN = "steam_1144400"
+NATIVE = "原生中日文 · 同句切换键待验证。请用游戏的语言设置切换。"
+PATCH = "汉化启动器与原版程序分开。只读当前画面，未验证同句切换。"
+# A profile names real game processes only. Never fall back to the desktop.
+PROFILES = {
+    SENREN: ("千恋＊万花", "SenrenBanka.exe", "同一句按 J 看日文、C 看中文。按键前先切回游戏。"),
+    "steam_1277930": ("RIDDLE JOKER", "RiddleJoker.exe", NATIVE),
+    "steam_1829980": ("星光咖啡馆与死神之蝶", "CafeStella.exe", NATIVE),
+    "steam_2458530": ("魔女的夜宴 FHD", "SabbatOfTheWitch.exe", NATIVE),
+    "amakano_1": ("甜蜜女友 1 PE", "amakanoPE.exe", PATCH),
+    "amakano_1_plus": ("甜蜜女友 1+", "amakanoPlus.exe", PATCH),
+    "amakano_ss": ("甜蜜女友 SS", "amakano2s.exe", PATCH),
+    "amakano_ss_plus": ("甜蜜女友 SS+", "amakano2SPlus.exe", PATCH),
+    "amakano_2": ("甜蜜女友 2", "", "汉化补丁版 · 只读当前画面，尚未确认独立日文入口。"),
+    "amakano_2_plus": ("甜蜜女友 2+", "cs2.exe|cs2_Crack.exe", "汉化补丁版 · 只读当前画面，未验证原文切换。"),
+    "summer_pockets_rb": ("Summer Pockets RB", "SiglusEngine.exe", "当前为 Scene.chs 汉化版。只读当前画面，未确认配套日文。"),
+    "amagami_psp": ("圣诞之吻 PSP", "PPSSPPWindows.exe", "只读 ULJS00339 运行画面。当前镜像是否保留日文尚未确认。"),
+}
+
+
+def targets(games):
+    result = {}
+    for game in games:
+        gid = game["id"]
+        if gid not in PROFILES:
+            continue
+        folder = Path(game.get("workdir") or "")
+        files = {folder / name for name in PROFILES[gid][1].split("|") if name}
+        if not gid.startswith("steam_"):
+            files.add(Path(game.get("launch_target") or ""))
+        for file in files:
+            if file.is_absolute() and file.suffix.lower() == ".exe":
+                result[file] = gid
+    return result
+
+
+def remember(word, reading, meaning, sentence, game, db=HERE/"vocabulary.sqlite3"):
+    value = word.strip()
+    if not value or len(value)>64:
+        raise ValueError("请先悬停或选中一个词。")
+    con = sqlite3.connect(db)
+    try:
+        with con:
+            con.execute("""CREATE TABLE IF NOT EXISTS words (
+                term TEXT PRIMARY KEY, reading TEXT, meaning TEXT, example TEXT,
+                game TEXT, added TEXT)""")
+            con.execute("INSERT OR IGNORE INTO words VALUES (?,?,?,?,?,?)",
+                        (value,reading,meaning,sentence[:400],game,datetime.now().isoformat(timespec="seconds")))
+            return con.total_changes > 0
+    finally:
+        con.close()
+
+
+def vocabulary(db=HERE/"vocabulary.sqlite3"):
+    if not db.exists():
+        return []
+    con=sqlite3.connect(db)
+    try:
+        return con.execute("SELECT * FROM words ORDER BY rowid DESC").fetchall()
+    finally:
+        con.close()

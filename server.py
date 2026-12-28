@@ -1,5 +1,6 @@
 import snapshots
 import scaling
+from learning import PROFILES
 import ctypes
 import ctypes.wintypes
 import io
@@ -351,6 +352,8 @@ def enrich_game(game):
         g["can_backup"] = True
     except (OSError, ValueError):
         g["can_backup"] = False
+    if g["id"] in PROFILES:
+        g["study_hint"] = PROFILES[g["id"]][2]
     return g
 
 
@@ -572,14 +575,14 @@ study_process = None
 def open_study():
     global study_process
     with STUDY_LOCK:
-        hwnd = user32.FindWindowW("TkTopLevel", "日语查词 · 千恋万花")
+        hwnd = user32.FindWindowW("TkTopLevel", "中日学习 · Galgame")
         if hwnd:
             user32.ShowWindow(hwnd, SW_RESTORE)
             user32.SetForegroundWindow(hwnd)
         elif study_process is None or study_process.poll() is not None:
             pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
             study_process = subprocess.Popen([pythonw, os.path.join(BASE_DIR, "study.pyw")], cwd=BASE_DIR)
-    return "千恋＊万花 · 游戏里按 J，等台词显示完整后按 Alt + F8"
+    return "游戏显示日文后按 Alt + F8，显示中文后按 Alt + F7"
 
 
 class LauncherHandler(BaseHTTPRequestHandler):

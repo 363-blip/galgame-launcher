@@ -48,10 +48,11 @@ for(const [id,def] of Object.entries({art:72,density:26,speed:75,opacity:55,size
 $("size").oninput();
 $("scaleMode").value = localStorage.gal_scale || "lite";
 $("scaleMode").onchange = () => localStorage.gal_scale = $("scaleMode").value;
-$("studyBtn").onclick = $("studySettings").onclick = async () => {
+async function openStudy() {
   const res = await api("/api/study", {});
   toast(res.message, 5000);
-};
+}
+$("studyBtn").onclick = $("studySettings").onclick = openStudy;
 $("autoBackup").checked=localStorage.gal_auto==="1";
 $("autoBackup").onchange=()=>localStorage.gal_auto=$("autoBackup").checked?"1":"0";
 function compact(on){
@@ -646,6 +647,7 @@ function openDetail(id) {
           <span class="badge ${g.ready ? "pc" : "warn"}">${escapeHtml(g.ready_label)}</span>
         </div>
 
+        ${g.study_hint ? '<div class="study-info"><button class="btn btn-sm" onclick="openStudy()">中日学习</button><span>'+escapeHtml(g.study_hint)+'</span></div>' : ""}
         <div class="detail-cta">
           <button class="btn btn-primary btn-launch" onclick="launchGame('${g.id}')">
             ${g.ready ? "▶ 启动游戏" : "📂 打开目录"}

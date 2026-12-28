@@ -6,3 +6,4 @@ covers/
 heroes/
 backups/
 *.log
+vocabulary.sqlite3*
