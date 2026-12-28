@@ -15,15 +15,22 @@ import urllib.parse
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-try:
-    import requests
-except Exception:
-    requests = None
+# Keep network and image libraries out of the normal launch path.
+def optional_requests():
+    try:
+        import requests
+        return requests
+    except ImportError:
+        return None
 
-try:
-    from PIL import Image
-except Exception:
-    Image = None
+
+def optional_image():
+    try:
+        from PIL import Image
+        return Image
+    except ImportError:
+        return None
+
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 GAMES_FILE = os.path.join(BASE_DIR, "games.json")
@@ -429,6 +436,7 @@ def _launch(game_id, minimize_launcher, auto):
 
 
 def download_and_save_cover(url, prefix="custom"):
+    requests = optional_requests()
     if not requests:
         raise RuntimeError("requests 库不可用")
     r = requests.get(url, headers={"User-Agent": "GalgameLauncher/2.0"}, timeout=20)
@@ -436,6 +444,7 @@ def download_and_save_cover(url, prefix="custom"):
     safe_prefix = re.sub(r"[^a-zA-Z0-9_-]", "_", prefix)[:40] or "cover"
     fname = f"{safe_prefix}_{time.time_ns()}.jpg"
     out_path = os.path.join(COVERS_DIR, fname)
+    Image = optional_image()
     if Image:
         im = Image.open(io.BytesIO(r.content)).convert("RGB")
         w, h = im.size
@@ -782,6 +791,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 gid = body.get("game_id") or "custom"
                 fname = f"{re.sub(r'[^a-zA-Z0-9_-]', '_', gid)}_{time.time_ns()}{ext}"
                 out = os.path.join(COVERS_DIR, fname)
+                Image = optional_image()
                 if Image:
                     im = Image.open(picked).convert("RGB")
                     w, h = im.size
@@ -800,6 +810,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
             q = (body.get("query") or "").strip()
             if not q:
                 return self._send_json({"ok": False, "message": "请输入搜索关键词"})
+            requests = optional_requests()
             if not requests:
                 return self._send_json({"ok": False, "message": "缺少 requests 模块"})
             try:
@@ -880,9 +891,8 @@ def start_server(port=DEFAULT_PORT, auto_exit=False):
             time.sleep(15)
             missing_streak = 0
             while True:
-                has_win = _launcher_window_exists()
-                recent_hb = (time.time() - LAST_HEARTBEAT) < 10
-                if has_win or recent_hb or ACTIVE:
+                recent_hb = (time.time() - LAST_HEARTBEAT) < 12
+                if recent_hb or ACTIVE or _launcher_window_exists():
                     missing_streak = 0
                 else:
                     missing_streak += 1

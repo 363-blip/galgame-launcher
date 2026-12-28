@@ -457,7 +457,7 @@ html[data-theme="summer"] .btn:hover { background: rgba(14, 165, 233, 0.12); }
   margin-left: 6px;
   color: var(--accent);
   font-size: 11px;
-  animation: vnBlink 1s infinite ease-in-out;
+  animation: vnBlink 1s 2 ease-in-out;
 }
 @keyframes vnBlink {
   0%, 100% { opacity: 1; transform: translateY(0); }
@@ -965,7 +965,7 @@ html[data-theme="nixie"] { --shade:26,17,12 }
 .backdrop, html[data-theme="summer"] .backdrop {
   inset:-5px;
   background-position:50% 25%;
-  filter:blur(1.8px) saturate(1.07);
+  filter:none;
   transform:none;
   transition:opacity .38s ease-in-out;
 }
@@ -1062,3 +1062,105 @@ html[data-theme="nixie"] { --shade:26,17,12 }
 .mini-time {color:#fff; padding:5px 9px; font-size:11px; border-radius:9px; background:#15132bc9; font-variant-numeric:tabular-nums}
 .card:focus-visible .card-hover-actions {opacity:1}
 .card:not(:hover):not(:focus-within) .quick-play {pointer-events:none}
+
+/* Use the window's CSS dimensions so moving between displays also handles DPI changes. */
+@media (min-width: 1600px) {
+  :root {
+    --gutter: clamp(32px, 2.3vw, 86px);
+    --gap: clamp(15px, 1.55vh, 24px);
+    --poster: clamp(142px, 13.6vh, 200px);
+    --ui: clamp(13px, 1.16vh, 16px);
+    --columns: 10;
+  }
+  .topbar, .toolbar, .main { padding-inline: var(--gutter) }
+  .main { padding-bottom: var(--gap); scrollbar-gutter: stable }
+  .topbar { padding-block: clamp(10px, 1vh, 16px) }
+  .brand-logo { width:clamp(48px,4.4vh,64px); height:auto; aspect-ratio:1 }
+  .brand-text h1 { font-size:calc(var(--ui) + 5px) }
+  .brand-text .en-sub, .spot-kicker, .card .badge, .status-dot, .section-head .tag-en {font-size:calc(var(--ui) - 2px)}
+  .search-box {max-width:clamp(440px,27vw,760px)}
+  .search-box input {height:clamp(38px,3.5vh,52px);font-size:var(--ui);padding-left:42px}
+  .toolbar {min-height:clamp(60px,5.4vh,82px)}
+  .toolbar .filter-bar,.controls {gap:clamp(8px,.45vw,17px)}
+  .btn, .modal .btn, select.pill-select, .filter-pill, .filter-pill .cnt, .quick-play, .spot-sub, .card-meta, .time-panel span, .mini-time {
+    font-size:var(--ui)
+  }
+  .btn, select.pill-select, .filter-pill {padding:.58em 1em}
+  .spotlight {grid-template-columns:var(--poster) minmax(0,1fr);padding:var(--gap) calc(var(--gap) * 1.45);gap:calc(var(--gap) * 1.6);margin-bottom:var(--gap)}
+  .spot-cover {width:var(--poster)}
+  .spot-title {font-size:clamp(27px,2.5vh,38px)}
+  .spot-body {width:min(53vw,1260px)}
+  .spot-actions {margin-top:clamp(14px,1.5vh,24px);gap:12px}
+  .spot-actions .btn-start-big {font-size:calc(var(--ui) + 2px);padding:.72em 1.7em}
+  .vn-dialogue {font-size:calc(var(--ui) + 1px);padding:.72em 1em;max-width:min(42vw,1000px)}
+  .vn-nameplate {font-size:calc(var(--ui) - 1px)}
+  .time-panel {right:calc(1.5 * var(--gap));bottom:var(--gap);padding:var(--gap);gap:8px}
+  .time-panel strong {font-size:clamp(21px,1.95vh,30px)}
+  .time-panel small{font-size:calc(var(--ui) - 1px)}
+  .section-head {margin-bottom:var(--gap)}
+  .section-head .left {font-size:calc(var(--ui) + 4px)}
+  html[data-size] .grid {grid-template-columns:repeat(var(--columns),minmax(0,1fr));gap:var(--gap)}
+  html[data-size=small] .grid {grid-template-columns:repeat(calc(var(--columns) + 2),minmax(0,1fr))}
+  html[data-size=large] .grid {grid-template-columns:repeat(calc(var(--columns) - 2),minmax(0,1fr))}
+  .card-title {font-size:calc(var(--ui) + 2px)}
+  .card-overlay {padding:clamp(11px,1.15vh,18px)}
+  .modal:not(.panel) {max-width:clamp(840px,74vh,1050px)}
+  .detail-wrap {grid-template-columns:clamp(230px,20vh,300px) minmax(0,1fr)}
+  .detail-info h2 {font-size:calc(var(--ui) + 10px)}
+  .detail-subtitle, .info-item .val, .form-row input,.form-row select,.form-row textarea, .panel label {font-size:var(--ui)}
+  .panel {width:clamp(490px,42vh,620px)}
+}
+@media (min-width:1600px) and (max-width:1800px) and (min-height:1000px) {
+  :root {--columns:9}
+}
+@media (min-width:2150px) and (min-aspect-ratio: 21/10) {
+  :root {--columns:13; --gutter:3.1vw}
+  .spotlight-bg {
+    background-size:cover;
+    background-position:50% 36%;
+    left:32%;
+    mask-image:linear-gradient(90deg,transparent,black 55%);
+  }
+  .backdrop {background-position:50% 22%}
+  .spotlight {background-color:rgba(var(--shade),.10)}
+}
+@media (min-width:2850px) and (max-aspect-ratio:21/10) {
+  :root {--columns:12}
+}
+@media (min-width:1600px) and (max-height:960px) {
+  :root {--poster:128px;--gap:14px}
+  .topbar {padding-block:8px}
+  .toolbar {min-height:55px}
+  .spot-actions {margin-top:10px}
+  .vn-dialogue {margin-top:8px}
+}
+
+
+/* Ten columns, two uncropped rows on a 21:9 desktop. */
+@media (min-width: 2000px) and (min-height: 800px) and (min-aspect-ratio: 21/10) {
+  html[data-size=large] {
+    --gap:clamp(11px,1.35vh,22px);
+    --poster:clamp(110px,11.7vh,178px);
+  }
+  html[data-size=large] .main {padding-bottom:var(--gap)}
+  html[data-size=large] .spotlight {padding-block:var(--gap)}
+  html[data-size=large] .spot-title {font-size:clamp(23px,2.25vh,34px);margin-top:4px}
+  html[data-size=large] .vn-dialogue {margin-top:8px;padding-block:.56em}
+  html[data-size=large] .spot-actions {margin-top:10px}
+  html[data-size=large] .spot-actions .btn-start-big {padding-block:.56em}
+  html[data-size=large] .grid {
+    grid-template-columns:repeat(10,minmax(0,1fr));
+    width:min(100%,calc(10 * var(--fit-card, 23vh) + 9 * var(--gap)));
+    margin-inline:auto;
+  }
+  html[data-size=large] .card {width:100%;min-width:0;aspect-ratio:2/3}
+  html[data-size=large] .section-head {
+    max-width:calc(10 * var(--fit-card, 23vh) + 9 * var(--gap));
+    margin-inline:auto;
+  }
+}
+
+
+#sakuraCanvas {width:100%;height:100%}
+.card .badge,.card .fav-btn,.filter-pill:not(.active) {backdrop-filter:none}
+@media (prefers-reduced-motion:reduce) { .vn-cursor {animation:none} }

@@ -54,7 +54,7 @@ def main():
         subprocess.Popen([
             browser,
             f"--app={URL}",
-            "--window-size=1380,860",
+            "--start-maximized",
             f"--user-data-dir={profile_dir}",
             "--no-first-run",
             "--no-default-browser-check",

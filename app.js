@@ -35,7 +35,7 @@ function cardClick(e,id){
   if(e.detail===2) return launchGame(id,e);
   if(e.detail===1) clickTimer=setTimeout(()=>openDetail(id),310);
 }
-for(const [id,def] of Object.entries({art:72,density:26,speed:75,opacity:55,size:"medium"})){
+for(const [id,def] of Object.entries({art:72,density:26,speed:75,opacity:55,size:matchMedia("(min-width:2000px) and (min-aspect-ratio:21/10)").matches?"large":"medium"})){
   const input=$(id);
   input.value=localStorage.getItem("gal_"+id)||def;
   input.oninput=()=>{
@@ -106,14 +106,14 @@ async function showExtras(g){
   $("backup").onclick=()=>run("save");
   if($("restore")) $("restore").onclick=()=>run("restore");
 }
-setInterval(async()=>{
+async function refreshSessions(){
   if(document.hidden || !allGames.some(g=>g.running)) return;
   const state=await api("/api/games");
   if(state.ok && allGames.some(g=>g.running&&!state.games.find(x=>x.id===g.id)?.running)){
     await loadGames();
     if(detailId) openDetail(detailId);
   }
-},5000);
+}
 
 
 
@@ -161,9 +161,26 @@ syncToggleButtons();
   const canvas = document.getElementById("sakuraCanvas");
   const ctx = canvas.getContext("2d");
   let w = 0, h = 0;
-  const resize = () => { w = canvas.width = window.innerWidth; h = canvas.height = window.innerHeight; };
-  resize();
-  window.addEventListener("resize", resize);
+  let timer, pending, until=0;
+  const reduced=matchMedia("(prefers-reduced-motion: reduce)");
+  function resize(){
+    w=innerWidth; h=innerHeight;
+    const scale=Math.min(1,Math.sqrt(1200000/(w*h)));
+    canvas.width=Math.round(w*scale);
+    canvas.height=Math.round(h*scale);
+    ctx.setTransform(scale,0,0,scale,0,0);
+    wake();
+  }
+  function stop(){
+    clearTimeout(timer);
+    cancelAnimationFrame(pending);
+    pending=timer=0;
+  }
+  function wake(){
+    if(!sakuraEnabled || document.hidden) return stop();
+    until=performance.now()+1200;
+    if(!pending && !timer) pending=requestAnimationFrame(frame);
+  }
 
   const COUNT = 72;
   const petals = Array.from({ length: COUNT }, (_, i) => {
@@ -200,8 +217,11 @@ syncToggleButtons();
     ctx.fill();
   }
 
-  function frame() {
-    if (!sakuraEnabled || document.hidden) return setTimeout(frame, 300);
+  function frame(now) {
+    pending=0;
+    if (!sakuraEnabled || document.hidden) return;
+    const count=Number($("density").value);
+    const speed=Number($("speed").value)/100;
     ctx.clearRect(0, 0, w, h);
     if (sakuraEnabled) {
       tick += 0.008;
@@ -211,12 +231,12 @@ syncToggleButtons();
       const cB = style.getPropertyValue("--petal-b").trim() || "rgba(255,226,240,0.8)";
       const cS = style.getPropertyValue("--sparkle").trim() || "rgba(92,225,230,0.85)";
 
-      for (let i=0; i<$("density").value; i++) {
+      for (let i=0; i<count; i++) {
         const p = petals[i];
         p.sway += 0.02 + p.layer * 0.006;
         p.flip += p.vflip;
         p.x += p.vx + gust * (0.4 + p.layer * 0.35) + Math.sin(p.sway) * (0.35 + p.layer * 0.25);
-        p.y += $("speed").value/100 * p.vy + Math.cos(p.sway * 0.7) * 0.15;
+        p.y += speed * p.vy + Math.cos(p.sway * 0.7) * 0.15;
         p.rot += p.vrot;
 
         if (p.y > h + 28) { p.y = -22; p.x = Math.random() * (w + 180); }
@@ -246,9 +266,22 @@ syncToggleButtons();
         ctx.restore();
       }
     }
-    requestAnimationFrame(frame);
+    if(now<until && !reduced.matches){
+      timer=setTimeout(()=>{timer=0; pending=requestAnimationFrame(frame);},28);
+    }
   }
-  requestAnimationFrame(frame);
+  let resizeHandle;
+  window.addEventListener("resize",()=>{
+    clearTimeout(resizeHandle);
+    resizeHandle=setTimeout(resize,100);
+  });
+  document.addEventListener("visibilitychange",wake);
+  document.addEventListener("click",wake);
+  $("settings").addEventListener("input",wake);
+  $("gameGrid").addEventListener("pointerover",e=>{
+    if(e.target.closest(".card")!==e.relatedTarget?.closest?.(".card")) wake();
+  });
+  resize();
 })();
 
 function toast(msg, ms = 3000) {
@@ -358,6 +391,11 @@ function renderSpotlight(g) {
   `;
 }
 
+let previewDelay;
+function queuePreview(id) {
+  clearTimeout(previewDelay);
+  if(id!==spotlightId) previewDelay=setTimeout(()=>previewGame(id),65);
+}
 function previewGame(id) {
   const g = allGames.find(x => x.id === id);
   if (!detailId && g && g.id !== spotlightId) renderSpotlight(g);
@@ -479,7 +517,7 @@ function renderGrid() {
     const bText = !g.ready ? g.ready_label : (g.platform || "PC");
     tpl.innerHTML = `
       <div class="card"
-           tabindex="0" onkeydown="if(event.target===this && event.key==='Enter')openDetail('${g.id}')" onfocus="previewGame('${g.id}')" onmouseenter="previewGame('${g.id}')"
+           tabindex="0" onkeydown="if(event.target===this && event.key==='Enter')openDetail('${g.id}')" onfocus="previewGame('${g.id}')" onmouseenter="queuePreview('${g.id}')" onmouseleave="clearTimeout(previewDelay)"
            onclick="cardClick(event,'${g.id}')">
         ${coverSrc
           ? `<img class="cover" src="${escapeHtml(coverSrc)}" alt="${escapeHtml(g.title)}" loading="lazy" />`
@@ -572,6 +610,7 @@ async function openDir(path) {
 }
 
 function openDetail(id) {
+  clearTimeout(previewDelay);
   const g = allGames.find(x => x.id === id);
   if (!g) return;
   detailId=id;
@@ -930,16 +969,38 @@ document.addEventListener("keydown", e => {
   }
 });
 
-// Keep heartbeat when visible; backend watchdog tracks the actual Windows HWND even when minimized
-setInterval(() => {
-  if (!document.hidden) {
-    fetch("/api/heartbeat", { method: "POST", headers: {"Content-Type":"application/json"}, body: "{}" }).catch(() => {});
-  }
-}, 5000);
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) {
-    fetch("/api/heartbeat", { method: "POST", headers: {"Content-Type":"application/json"}, body: "{}" }).catch(() => {});
-  }
-});
-
+// Share the heartbeat with session refresh. No browser timer while hidden.
+let pulse, heartbeatVersion=0;
+async function heartbeat(){
+  const version=++heartbeatVersion;
+  clearTimeout(pulse);
+  if(document.hidden) return;
+  if(allGames.some(g=>g.running)) await refreshSessions();
+  else await api("/api/heartbeat",{});
+  if(version===heartbeatVersion && !document.hidden) pulse=setTimeout(heartbeat,6000);
+}
+document.addEventListener("visibilitychange",heartbeat);
+pulse=setTimeout(heartbeat,6000);
 loadGames();
+
+// Size posters from the actual space below the preview, including OS scaling
+// and restored windows. Measure the unscrolled grid origin in the main pane.
+(function fitUltrawideRows() {
+  const main = document.querySelector(".main");
+  const grid = $("gameGrid");
+  const wide = matchMedia("(min-width:2000px) and (min-height:800px) and (min-aspect-ratio:21/10)");
+  function fit() {
+    if (!wide.matches || $("size").value !== "large") return;
+    const origin = grid.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop;
+    const padding = parseFloat(getComputedStyle(main).paddingBottom);
+    const gap = parseFloat(getComputedStyle(grid).rowGap);
+    const available = main.clientHeight - origin - padding - gap - 2;
+    const width = Math.max(125, Math.floor(available / 3));
+    main.style.setProperty("--fit-card", width + "px");
+  }
+  const observer = new ResizeObserver(fit);
+  [main, $("spotlight"), document.querySelector(".section-head")].forEach(el=>observer.observe(el));
+  wide.addEventListener("change",fit);
+  $("size").addEventListener("input",fit);
+  fit();
+})();
