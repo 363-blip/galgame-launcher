@@ -1,0 +1,934 @@
+const $ = id => document.getElementById(id);
+const busy = new Set();
+let previewTimer, clickTimer, detailId;
+const duration = (n=0) => Math.floor(n/3600)+" 小时 "+Math.floor(n%3600/60)+" 分";
+function showPanel(id){ $(id).classList.add("open"); }
+function showStats(){
+  const games = allGames.slice().sort((a,b)=>(b.seconds||0)-(a.seconds||0));
+  $("summary").innerHTML = `<h3>${duration(games.reduce((n,g)=>n+(g.seconds||0),0))}</h3>
+  <p>累计启动 ${games.reduce((n,g)=>n+(g.play_count||0),0)} 次　·　已通关 ${games.filter(g=>g.status==="已通关").length} 部</p>
+  <p>时长从 2.0 起按本地启动进程退出时结算，Steam 仅记录启动次数。</p>`+
+  games.filter(g=>g.play_count).map(g=>`<label>${escapeHtml(g.title)}<span>${g.launch_type==="steam"?g.play_count+" 次":duration(g.seconds)}</span></label>`).join("");
+  showPanel("stats");
+}
+function directory(id,save){
+  const g=allGames.find(x=>x.id===id);
+  const path=save?g.save_dir:g.workdir;
+  if(!path) return toast("请先在详情中设置目录");
+  openDir(path);
+}
+function home(){
+  clearTimeout(previewTimer);
+  const recent=allGames.find(g=>g.id===recentId());
+  renderSpotlight(recent);
+}
+$("spotlight").onmouseenter=()=>clearTimeout(previewTimer);
+$("spotlight").onmouseleave=()=>{if(!detailId && spotlightId!==recentId()) leavePreview()};
+function recentId(){
+  return allGames.slice().sort((a,b)=>(b.last_played||"").localeCompare(a.last_played||""))[0]?.id;
+}
+function queuePreview(id){
+  clearTimeout(previewTimer);
+  previewTimer=setTimeout(()=>previewGame(id),230);
+}
+function leavePreview(){
+  clearTimeout(previewTimer);
+  if(!detailId && spotlightId!==recentId()) previewTimer=setTimeout(home,350);
+}
+function cardClick(e,id){
+  if(e.target.closest("button,.status-dot")) return;
+  clearTimeout(clickTimer);
+  if(e.detail===2) return launchGame(id,e);
+  if(e.detail===1) clickTimer=setTimeout(()=>openDetail(id),310);
+}
+for(const [id,def] of Object.entries({density:26,speed:75,opacity:55,size:"medium"})){
+  const input=$(id);
+  input.value=localStorage.getItem("gal_"+id)||def;
+  input.oninput=()=>{
+    localStorage.setItem("gal_"+id,input.value);
+    document.documentElement.dataset.size=$("size").value;
+    $("sakuraCanvas").style.opacity=$("opacity").value/100;
+  };
+}
+$("size").oninput();
+$("autoBackup").checked=localStorage.gal_auto==="1";
+$("autoBackup").onchange=()=>localStorage.gal_auto=$("autoBackup").checked?"1":"0";
+function compact(on){
+  document.body.classList.toggle("compact",on);
+  $("compact").textContent=on?"展开横幅":"紧凑模式";
+  localStorage.gal_compact=on?"1":"0";
+}
+compact(localStorage.gal_compact==="1");
+$("compact").onclick=()=>compact(!document.body.classList.contains("compact"));
+
+async function showExtras(g){
+  const el=$("extras");
+  el.innerHTML=`<div class="row"><strong>路线记录</strong><button class="btn btn-sm" id="addRoute">＋ 添加路线</button>
+  <button class="btn btn-sm" id="banner">更换横幅</button></div>
+  <div id="routes"></div>
+  <div class="row" id="saves"></div><p>${escapeHtml(g.backup_status||"")}</p>`;
+  const routes=g.routes||[];
+  const update=async fields=>{
+    const r=await api("/api/update_game",{id:g.id,...fields});
+    if(!r.ok) return toast(r.message);
+    allGames[allGames.findIndex(x=>x.id===g.id)]=r.game;
+    if(detailId===g.id) openDetail(g.id);
+  };
+  $("banner").onclick=async()=>{
+    const r=await api("/api/pick_file",{mode:"file_image"});
+    if(r.ok) update({hero:r.path});
+  };
+  $("addRoute").onclick=()=>{
+    const name=prompt("路线名或角色名")?.trim();
+    if(name) update({routes:[...routes,{name,done:false}]});
+  };
+  routes.forEach((r,i)=>{
+    const label=document.createElement("label");
+    label.innerHTML=`<input type="checkbox" ${r.done?"checked":""}> ${escapeHtml(r.name)} <button title="删除路线">×</button>`;
+    label.querySelector("input").onchange=()=>update({routes:routes.map((x,j)=>i===j?{...x,done:!x.done}:x)});
+    label.querySelector("button").onclick=e=>{
+      e.preventDefault();
+      if(confirm("移除这条路线记录？")) update({routes:routes.filter((_,j)=>j!==i)});
+    };
+    $("routes").append(label);
+  });
+  if(!g.can_backup){
+    $("saves").textContent="存档备份需要独立的存档目录，请在编辑信息中设置。";
+    return;
+  }
+  const request=(action,version)=>api("/api/saves",{id:g.id,action,version});
+  const r=await request("list");
+  if(!el.isConnected) return;
+  if(!r.ok) return toast(r.message);
+  $("saves").innerHTML=`<button class="btn btn-sm" id="backup">备份存档</button>`+
+    (r.versions.length?`<select class="pill-select" id="versions">${r.versions.map(v=>`<option value="${escapeHtml(v)}">${escapeHtml(v.slice(0,15))} · ${v.endsWith("auto")?"自动":"手动"}</option>`).join("")}</select><button class="btn btn-sm" id="restore">恢复</button>`:"");
+  async function run(action){
+    if(!confirm("请确认游戏已关闭。\n"+g.save_dir+"\n"+(action==="save"?"创建手动备份？":"先备份当前文件，再覆盖同名存档。其他文件将保留。继续？"))) return;
+    const result=await request(action,$("versions")?.value);
+    toast(result.ok?"操作完成":result.message);
+    if(el.isConnected) showExtras(g);
+  }
+  $("backup").onclick=()=>run("save");
+  if($("restore")) $("restore").onclick=()=>run("restore");
+}
+setInterval(async()=>{
+  if(document.hidden || !allGames.some(g=>g.running)) return;
+  const state=await api("/api/games");
+  if(state.ok && allGames.some(g=>g.running&&!state.games.find(x=>x.id===g.id)?.running)){
+    await loadGames();
+    if(detailId) openDetail(detailId);
+  }
+},5000);
+
+
+
+let allGames = [];
+let currentFilter = "all";
+let editingGameId = null;
+let activeBg = "A";
+let currentBgUrl = "";
+let spotlightId = null;
+let sakuraEnabled = localStorage.getItem("gal_sakura") !== "0";
+let minimizeOnLaunch = localStorage.getItem("gal_min_launch") !== "0";
+
+/* Theme & Toggles */
+function applyTheme(t) {
+  document.documentElement.setAttribute("data-theme", t);
+  localStorage.setItem("gal_theme", t);
+  document.getElementById("themeSelect").value = t;
+}
+applyTheme(localStorage.getItem("gal_theme") || "sakura");
+
+function syncToggleButtons() {
+  const b1 = document.getElementById("btnSakura");
+  b1.textContent = sakuraEnabled ? "已开启" : "已关闭";
+  b1.classList.toggle("toggle-on", sakuraEnabled);
+  document.getElementById("sakuraCanvas").style.display = sakuraEnabled ? "block" : "none";
+  const b2 = document.getElementById("btnMinLaunch");
+  b2.classList.toggle("toggle-on", minimizeOnLaunch);
+  b2.textContent = minimizeOnLaunch ? "自动最小化" : "保留窗口";
+}
+function toggleSakura() {
+  sakuraEnabled = !sakuraEnabled;
+  localStorage.setItem("gal_sakura", sakuraEnabled ? "1" : "0");
+  syncToggleButtons();
+}
+function toggleMinLaunch() {
+  minimizeOnLaunch = !minimizeOnLaunch;
+  localStorage.setItem("gal_min_launch", minimizeOnLaunch ? "1" : "0");
+  syncToggleButtons();
+  toast(minimizeOnLaunch ? "已开启：启动游戏后自动置顶游戏并最小化启动器" : "已关闭：启动游戏后保留启动器窗口");
+}
+syncToggleButtons();
+
+/* Lush 3-Layer Sakura Blizzard & Starlight Canvas */
+(function initSakura() {
+  const canvas = document.getElementById("sakuraCanvas");
+  const ctx = canvas.getContext("2d");
+  let w = 0, h = 0;
+  const resize = () => { w = canvas.width = window.innerWidth; h = canvas.height = window.innerHeight; };
+  resize();
+  window.addEventListener("resize", resize);
+
+  const COUNT = 72;
+  const petals = Array.from({ length: COUNT }, (_, i) => {
+    const layer = i < 16 ? 2 : (i < 50 ? 1 : 0); // 0=far, 1=mid, 2=near
+    const sizeBase = layer === 2 ? 9.5 : (layer === 1 ? 6.5 : 4.2);
+    return {
+      layer,
+      x: Math.random() * window.innerWidth,
+      y: Math.random() * window.innerHeight,
+      r: sizeBase + Math.random() * 3.8,
+      vx: -(0.35 + layer * 0.35 + Math.random() * 0.55),
+      vy: 0.45 + layer * 0.38 + Math.random() * 0.65,
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() - 0.5) * (0.025 + layer * 0.015),
+      flip: Math.random() * Math.PI * 2,
+      vflip: 0.02 + Math.random() * 0.035,
+      sway: Math.random() * Math.PI * 2,
+      alpha: layer === 2 ? 0.88 : (layer === 1 ? 0.72 : 0.48),
+      isSpark: layer === 0 && Math.random() < 0.45,
+      tint: Math.random(),
+    };
+  });
+
+  let tick = 0;
+  function drawNotchedPetal(r) {
+    // Authentic cherry blossom petal silhouette with tip notch
+    ctx.beginPath();
+    ctx.moveTo(0, r * 0.9);
+    ctx.bezierCurveTo(-r * 0.95, r * 0.35, -r * 0.9, -r * 0.75, -r * 0.22, -r * 0.95);
+    ctx.lineTo(0, -r * 0.62);
+    ctx.lineTo(r * 0.22, -r * 0.95);
+    ctx.bezierCurveTo(r * 0.9, -r * 0.75, r * 0.95, r * 0.35, 0, r * 0.9);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function frame() {
+    if (!sakuraEnabled || document.hidden) return setTimeout(frame, 300);
+    ctx.clearRect(0, 0, w, h);
+    if (sakuraEnabled) {
+      tick += 0.008;
+      const gust = Math.sin(tick) * 0.45 + Math.sin(tick * 2.3) * 0.2;
+      const style = getComputedStyle(document.documentElement);
+      const cA = style.getPropertyValue("--petal-a").trim() || "rgba(255,175,210,0.88)";
+      const cB = style.getPropertyValue("--petal-b").trim() || "rgba(255,226,240,0.8)";
+      const cS = style.getPropertyValue("--sparkle").trim() || "rgba(92,225,230,0.85)";
+
+      for (let i=0; i<$("density").value; i++) {
+        const p = petals[i];
+        p.sway += 0.02 + p.layer * 0.006;
+        p.flip += p.vflip;
+        p.x += p.vx + gust * (0.4 + p.layer * 0.35) + Math.sin(p.sway) * (0.35 + p.layer * 0.25);
+        p.y += $("speed").value/100 * p.vy + Math.cos(p.sway * 0.7) * 0.15;
+        p.rot += p.vrot;
+
+        if (p.y > h + 28) { p.y = -22; p.x = Math.random() * (w + 180); }
+        if (p.x < -28) { p.x = w + 24; p.y = Math.random() * h * 0.85; }
+        if (p.x > w + 180) { p.x = -20; }
+
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        if (p.isSpark) {
+          ctx.fillStyle = cS;
+          ctx.globalAlpha = 0.35 + 0.55 * Math.abs(Math.sin(p.sway * 1.6));
+          const s = p.r * 0.85;
+          ctx.beginPath();
+          ctx.moveTo(0, -s); ctx.quadraticCurveTo(0, 0, s, 0);
+          ctx.quadraticCurveTo(0, 0, 0, s); ctx.quadraticCurveTo(0, 0, -s, 0);
+          ctx.quadraticCurveTo(0, 0, 0, -s);
+          ctx.fill();
+        } else {
+          // 3D fluttering tumble
+          const sy = 0.38 + 0.62 * Math.abs(Math.cos(p.flip));
+          ctx.scale(1, sy);
+          ctx.globalAlpha = p.alpha;
+          ctx.fillStyle = p.tint > 0.45 ? cA : cB;
+          drawNotchedPetal(p.r);
+        }
+        ctx.restore();
+      }
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+
+function toast(msg, ms = 3000) {
+  const el = document.getElementById("toast");
+  document.getElementById("toastText").textContent = `「${msg}」`;
+  el.classList.add("show");
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove("show"), ms);
+}
+
+async function api(url, data = null) {
+  try {
+    const opts = data ? {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    } : {};
+    const res = await fetch(url, opts);
+    return await res.json();
+  } catch (e) {
+    return { ok: false, message: "本地服务未响应，请关闭并重新双击桌面快捷方式打开启动器" };
+  }
+}
+
+function setBackdrop(url) {
+  if (!url || url === currentBgUrl) return;
+  currentBgUrl = url;
+  const next = activeBg === "A" ? "B" : "A";
+  const nextEl = document.getElementById("bg" + next);
+  const prevEl = document.getElementById("bg" + activeBg);
+  nextEl.style.backgroundImage = `url('${url}')`;
+  nextEl.classList.add("active");
+  prevEl.classList.remove("active");
+  activeBg = next;
+}
+
+function escapeHtml(s) {
+  return String(s || "").replace(/[&<>"']/g, m => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[m]));
+}
+
+function badgeClass(g) {
+  if (!g.ready) return "warn";
+  if (g.launch_type === "steam") return "steam";
+  if (g.launch_type === "ppsspp" || g.platform === "PSP") return "psp";
+  return "pc";
+}
+
+function statusClass(status) {
+  if (status === "在玩") return "playing";
+  if (status === "已通关") return "done";
+  return "todo";
+}
+
+function renderSpotlight(g) {
+  const el = document.getElementById("spotlight");
+  if (!g) { el.style.display = "none"; return; }
+  spotlightId = g.id;
+  el.style.display = "grid";
+  const heroSrc = g.hero || g.cover ? "/" + encodeURI(g.hero || g.cover) : "";
+  const coverSrc = g.cover ? "/" + g.cover : "";
+  if (g.hero || g.cover) setBackdrop(heroSrc);
+
+  el.classList.toggle("portrait-bg",g.hero===g.cover);
+  el.innerHTML = `
+    <div class="spotlight-bg" style="background-image:url('${heroSrc.replace(/'/g, "\\'")}')"></div>
+    <div class="spot-cover" onclick="openDetail('${g.id}')" style="cursor:pointer;">
+      ${coverSrc ? `<img src="${escapeHtml(coverSrc)}" alt="${escapeHtml(g.title)}" />` : `<div class="card-placeholder">🎮</div>`}
+    </div>
+    <div class="spot-body">
+      <div class="spot-kicker">
+        <span>${g.running ? "正在运行" : g.last_played ? "继续游玩" : "作品预览"}</span>
+        <span class="badge ${badgeClass(g)}">${escapeHtml(!g.ready ? g.ready_label : (g.platform || "PC"))}</span>
+
+        <span class="badge">${escapeHtml(g.studio)}</span>
+      </div>
+      <div class="spot-title">
+        <span>${escapeHtml(g.title)}</span>
+        <span class="spot-sub">${escapeHtml(g.subtitle || "")}</span>
+      </div>
+      <div class="history">${g.last_played ? "上次游玩 " + escapeHtml(g.last_played) : "尚未启动"}　·　${g.play_count || 0} 次${!g.seconds?"":"　·　"+duration(g.seconds)}</div>
+      <div class="spot-actions">
+        <button class="btn btn-primary btn-start-big" onclick="launchGame('${g.id}')">
+          ${g.ready ? (g.last_played ? "▶  继续游玩" : "▶  启动游戏") : "📂 打开目录"}
+        </button>
+        <button class="btn" onclick="directory('${g.id}',false)">游戏目录</button>
+        <button class="btn" onclick="directory('${g.id}',true)">存档目录</button>
+        <button class="btn" onclick="openDetail('${g.id}')">查看详情</button>
+      </div>
+    </div>
+  `;
+}
+
+function previewGame(id) {
+  const g = allGames.find(x => x.id === id);
+  if (g && g.id !== spotlightId) renderSpotlight(g);
+}
+
+async function loadGames() {
+  const res = await api("/api/games");
+  if (!res.ok) return toast(res.message);
+  allGames = res.games || [];
+  renderFilters();
+  renderGrid();
+  home();
+}
+
+function renderFilters() {
+  const favCnt = allGames.filter(g => g.favorite).length;
+  const steamCnt = allGames.filter(g => g.launch_type === "steam").length;
+  const localCnt = allGames.filter(g => g.launch_type !== "steam").length;
+
+  const seriesMap = new Map();
+  for (const g of allGames) {
+    const s = g.series || "其他";
+    seriesMap.set(s, (seriesMap.get(s) || 0) + 1);
+  }
+
+  const pills = [
+    { key: "all", label: "全部", count: allGames.length },
+    { key: "fav", label: "收藏", count: favCnt },
+    { key: "recent", label: "最近玩过", count: allGames.filter(g=>g.last_played).length },
+    { key: "local", label: "本地", count: localCnt },
+    { key: "steam", label: "Steam", count: steamCnt },
+  ];
+  const series = [];
+  for (const [s, cnt] of seriesMap.entries()) {
+    series.push({ key: "series:" + s, label: s, count: cnt });
+  }
+
+  document.getElementById("filterBar").innerHTML = pills.map(p => `
+    <button class="filter-pill ${currentFilter === p.key ? "active" : ""}" data-key="${escapeHtml(p.key)}" onclick="setFilter(this.dataset.key)">
+      ${escapeHtml(p.label)} <span class="cnt">${p.count}</span>
+    </button>
+  `).join("");
+
+  if (series.length) {
+    const menu = document.createElement("select");
+    menu.className="pill-select";
+    menu.add(new Option("全部系列","all"));
+    for (const item of series) menu.add(new Option(item.label+" · "+item.count,item.key));
+    menu.value=currentFilter.startsWith("series:") ? currentFilter : "all";
+    menu.onchange=()=>setFilter(menu.value);
+    $("filterBar").append(menu);
+  }
+  const playingCnt = allGames.filter(g => g.status === "在玩").length;
+  document.getElementById("headerStats").textContent = `${allGames.length} 部作品 · 在玩 ${playingCnt} 部`;
+}
+
+function setFilter(key) {
+  currentFilter = key;
+  renderFilters();
+  renderGrid();
+}
+
+function getFilteredGames() {
+  const q = document.getElementById("searchInput").value.trim().toLowerCase();
+  const st = document.getElementById("statusFilter").value;
+  const sort = document.getElementById("sortSelect").value;
+
+  let list = allGames.filter(g => {
+    if (currentFilter === "recent" && !g.last_played) return false;
+    if (currentFilter === "fav" && !g.favorite) return false;
+    if (currentFilter === "steam" && g.launch_type !== "steam") return false;
+    if (currentFilter === "local" && g.launch_type === "steam") return false;
+    if (currentFilter.startsWith("series:")) {
+      if ((g.series || "其他") !== currentFilter.slice(7)) return false;
+    }
+    if (st !== "all" && g.status !== st) return false;
+    if (q) {
+      const hay = `${g.title} ${g.subtitle} ${g.studio} ${g.series} ${g.platform} ${g.notes}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (sort === "recent" || (sort === "default" && currentFilter === "recent")) {
+    list = [...list].sort((a, b) => (b.last_played || "").localeCompare(a.last_played || ""));
+  } else if (sort === "plays") {
+    list = [...list].sort((a, b) => (b.play_count || 0) - (a.play_count || 0));
+  } else if (sort === "title") {
+    list = [...list].sort((a, b) => a.title.localeCompare(b.title, "zh-CN"));
+  }
+  return list;
+}
+
+function renderGrid() {
+  const list = getFilteredGames();
+  const grid = document.getElementById("gameGrid");
+  const empty = document.getElementById("emptyState");
+  document.getElementById("gridCountLabel").textContent = `${list.length} / ${allGames.length}`;
+
+  if (!list.length) {
+    grid.innerHTML = "";
+    empty.style.display = "block";
+    return;
+  }
+  empty.style.display = "none";
+
+  const previous = new Map([...grid.children].map(node=>[node.dataset.id,node]));
+  for (let index=0;index<list.length;index++){
+    const g=list[index];
+    let node=previous.get(g.id);
+    previous.delete(g.id);
+    if (node && node.game===g) {
+      if(grid.children[index]!==node) grid.insertBefore(node,grid.children[index]||null);
+      continue;
+    }
+    if(node) node.remove();
+    const tpl=document.createElement("template");
+    const coverSrc = g.cover ? "/" + g.cover : "";
+    const bText = !g.ready ? g.ready_label : (g.platform || "PC");
+    tpl.innerHTML = `
+      <div class="card"
+           tabindex="0" onkeydown="if(event.target===this && event.key==='Enter')openDetail('${g.id}')" onmouseleave="leavePreview()" onmouseenter="queuePreview('${g.id}')"
+           onclick="cardClick(event,'${g.id}')">
+        ${coverSrc
+          ? `<img class="cover" src="${escapeHtml(coverSrc)}" alt="${escapeHtml(g.title)}" loading="lazy" />`
+          : `<div class="card-placeholder"><div style="font-size:32px;">🎮</div><div>${escapeHtml(g.title)}</div></div>`
+        }
+        <div class="card-overlay">
+          <div class="card-title">${escapeHtml(g.title)}</div>
+          <div class="card-meta">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(g.studio)}</span>
+            <span class="status-dot ${statusClass(g.status)}" onclick="cycleStatus('${g.id}', event)" title="点击快速切换：未玩 → 在玩 → 已通关">${escapeHtml(g.status || "未玩")}</span>
+          </div>
+        </div>
+        <div class="card-hover-actions">
+          <button class="quick-play" onclick="launchGame('${g.id}', event)">${g.running ? "运行中" : g.ready ? "▶ 启动" : "📂 打开目录"}</button>
+        </div>
+        <div class="card-badges">
+          <span class="badge ${badgeClass(g)}">${escapeHtml(bText)}</span>
+          <button class="fav-btn ${g.favorite ? "active" : ""}" onclick="toggleFav('${g.id}', event)" title="收藏 / 取消收藏">
+            ${g.favorite ? "★" : "☆"}
+          </button>
+        </div>
+      </div>
+    `;
+    node=tpl.content.firstElementChild;
+    node.dataset.id=g.id;
+    node.game=g;
+    grid.insertBefore(node,grid.children[index]||null);
+  }
+  previous.forEach(node=>node.remove());
+}
+
+async function launchGame(id, ev) {
+  if (ev) ev.stopPropagation();
+  clearTimeout(clickTimer);
+  const game = allGames.find(x=>x.id===id);
+  if (!game?.ready) return directory(id,false);
+  if (busy.has(id)) return;
+  busy.add(id);
+  const res = await api("/api/launch", { id, minimize_launcher: minimizeOnLaunch, auto_backup: $("autoBackup").checked });
+  busy.delete(id);
+  toast(res.message || (res.ok ? "已启动" : "启动失败"));
+  if (res.game) {
+    const idx = allGames.findIndex(x => x.id === id);
+    if (idx >= 0) allGames[idx] = res.game;
+    renderFilters();
+    renderGrid();
+    home();
+    if (document.getElementById("detailModal").classList.contains("open")) {
+      openDetail(id);
+    }
+  }
+}
+
+async function cycleStatus(id, ev) {
+  if (ev) ev.stopPropagation();
+  const g = allGames.find(x => x.id === id);
+  if (!g) return;
+  const order = ["未玩", "在玩", "已通关"];
+  const next = order[(order.indexOf(g.status || "未玩") + 1) % order.length];
+  const res = await api("/api/update_game", { id, status: next });
+  if (!res.ok) return toast(res.message);
+  if (res.game) {
+    const idx = allGames.findIndex(x => x.id === id);
+    allGames[idx] = res.game;
+    renderFilters();
+    renderGrid();
+    if (spotlightId === id) renderSpotlight(res.game);
+    toast(`《${g.title}》已标记为「${next}」`);
+  }
+}
+
+async function toggleFav(id, ev) {
+  if (ev) ev.stopPropagation();
+  const g = allGames.find(x => x.id === id);
+  if (!g) return;
+  const res = await api("/api/update_game", { id, favorite: !g.favorite });
+  if (!res.ok) return toast(res.message);
+  if (res.game) {
+    const idx = allGames.findIndex(x => x.id === id);
+    allGames[idx] = res.game;
+    renderFilters();
+    renderGrid();
+  }
+}
+
+async function openDir(path) {
+  const res = await api("/api/open_dir", { path });
+  if (!res.ok) toast(res.message || "打开失败");
+}
+
+function openDetail(id) {
+  const g = allGames.find(x => x.id === id);
+  if (!g) return;
+  clearTimeout(previewTimer);
+  detailId=id;
+  renderSpotlight(g);
+
+  const coverHtml = g.cover
+    ? `<img src="/${escapeHtml(g.cover)}" alt="${escapeHtml(g.title)}" />`
+    : `<div class="card-placeholder" style="aspect-ratio:2/3;border-radius:14px;">🎮<br/>暂无封面</div>`;
+
+  document.getElementById("detailContent").innerHTML = `
+    <div class="detail-wrap">
+      <div class="detail-cover-box">
+        ${coverHtml}
+        <div class="detail-cover-actions">
+          <button class="btn btn-sm" onclick="changeLocalCover('${g.id}')">🖼 本地换图</button>
+          <button class="btn btn-sm" onclick="openEditModal('${g.id}', true)">🔍 VNDB 搜图</button>
+        </div>
+      </div>
+      <div class="detail-info">
+        <h2>${escapeHtml(g.title)}</h2>
+        <div class="detail-subtitle">${escapeHtml(g.subtitle || g.studio)}</div>
+        <div class="detail-tags">
+          <span class="badge ${badgeClass(g)}">${escapeHtml(g.platform || "PC")}</span>
+          <span class="badge">${escapeHtml(g.studio)}</span>
+          <span class="badge">${escapeHtml(g.series)}</span>
+          <span class="badge ${g.ready ? "pc" : "warn"}">${escapeHtml(g.ready_label)}</span>
+        </div>
+
+        <div class="detail-cta">
+          <button class="btn btn-primary btn-launch" onclick="launchGame('${g.id}')">
+            ${g.ready ? "▶ 启动游戏" : "📂 打开目录"}
+          </button>
+          <button class="btn" onclick="directory('${g.id}',false)">游戏目录</button>
+          <button class="btn" onclick="directory('${g.id}',true)">存档目录</button>
+        </div>
+
+        <div class="status-seg">
+          ${["未玩", "在玩", "已通关"].map(s => `
+            <button class="seg-btn ${g.status === s ? "active" : ""}" onclick="setGameStatus('${g.id}', '${s}')">${s}</button>
+          `).join("")}
+        </div>
+
+        <div id="extras"></div><div class="info-grid">
+          <div class="info-item">
+            <label>启动次数 / 最近游玩</label>
+            <div class="val">${g.play_count || 0} 次 · ${g.last_played || "尚未通过启动器启动"}</div>
+          </div>
+          <div class="info-item">
+            <label>启动目标</label>
+            <div class="val">${escapeHtml(g.resolved_target || g.launch_target || g.workdir)}</div>
+          </div>
+          <div class="info-item" style="grid-column:1 / -1;">
+            <label>个人备注</label>
+            <div class="val">${escapeHtml(g.notes || "暂无备注")}</div>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:10px;margin-top:16px;justify-content:flex-end;">
+          <button class="btn btn-sm" onclick="openEditModal('${g.id}')">⚙ 编辑信息</button>
+          <button class="btn btn-sm btn-danger" onclick="removeGame('${g.id}')">🗑 移除条目</button>
+        </div>
+      </div>
+    </div>
+  `;
+  document.getElementById("detailModal").classList.add("open");
+  showExtras(g);
+}
+
+async function setGameStatus(id, status) {
+  const res = await api("/api/update_game", { id, status });
+  if (!res.ok) return toast(res.message);
+  if (res.game) {
+    const idx = allGames.findIndex(x => x.id === id);
+    allGames[idx] = res.game;
+    renderFilters();
+    renderGrid();
+    openDetail(id);
+    toast(`状态已更新为「${status}」`);
+  }
+}
+
+async function changeLocalCover(id) {
+  const res = await api("/api/pick_file", { mode: "file_image", game_id: id });
+  if (res.ok) {
+    const saved=await api("/api/update_game",{id,cover:res.path});
+    if (!saved.ok) return toast(saved.message);
+    await loadGames();
+    openDetail(id);
+    toast("封面已更换！");
+  }
+}
+
+async function removeGame(id) {
+  const g = allGames.find(x => x.id === id);
+  if (!g) return;
+  if (!confirm(`确定要从启动器移除《${g.title}》吗？\n（硬盘上的游戏本体文件绝对不会被删除）`)) return;
+  const res = await api("/api/delete_game", { id });
+  if (res.ok) {
+    closeModal("detailModal");
+    await loadGames();
+    toast(res.message);
+  } else toast(res.message);
+}
+
+function closeModal(id) { if(id==="detailModal"){ detailId=null; home(); } document.getElementById(id).classList.remove("open"); }
+
+function onLaunchTypeChange() {
+  const lt = document.getElementById("f_launch_type").value;
+  const lbl = document.getElementById("lbl_target");
+  const btn = document.getElementById("btn_pick_target");
+  const rowIso = document.getElementById("row_iso");
+  const targetInput = document.getElementById("f_target");
+
+  rowIso.style.display = lt === "ppsspp" ? "flex" : "none";
+  if (lt === "steam") {
+    lbl.textContent = "Steam AppID（纯数字，例如 1144400）";
+    targetInput.placeholder = "例如：1144400";
+    btn.style.display = "none";
+  } else if (lt === "ppsspp") {
+    lbl.textContent = "PPSSPP 模拟器路径";
+    if (!targetInput.value) targetInput.value = "E:\\xiaoji\\Emulator\\PSP\\PPSSPPWindows\\PPSSPPWindows.exe";
+    btn.style.display = "inline-flex";
+  } else if (lt === "folder_auto") {
+    lbl.textContent = "首选启动文件（选填，留空则自动扫描游戏目录内的 .exe）";
+    targetInput.placeholder = "可留空，自动检测";
+    btn.style.display = "inline-flex";
+  } else {
+    lbl.textContent = "启动文件路径 (.exe)";
+    targetInput.placeholder = "E:\\Galgame\\...\\game.exe";
+    btn.style.display = "inline-flex";
+  }
+}
+
+function openAddModal(prefill = null) {
+  editingGameId = null;
+  document.getElementById("formModalTitle").textContent = "＋ 添加新游戏";
+  document.getElementById("f_title").value = prefill?.title || "";
+  document.getElementById("f_subtitle").value = prefill?.subtitle || "";
+  document.getElementById("f_studio").value = prefill?.studio || "";
+  document.getElementById("f_series").value = prefill?.series || "独立游戏";
+  document.getElementById("f_launch_type").value = prefill?.launch_type || "exe";
+  document.getElementById("f_platform").value = prefill?.platform || "PC 独立";
+  document.getElementById("f_target").value = prefill?.launch_target || "";
+  document.getElementById("f_iso").value = prefill?.iso || "";
+  document.getElementById("f_workdir").value = prefill?.workdir || "";
+  document.getElementById("f_savedir").value = prefill?.save_dir || "";
+  document.getElementById("f_cover").value = "";
+  document.getElementById("f_notes").value = "";
+  document.getElementById("vndbQuery").value = prefill?.title || "";
+  document.getElementById("vndbResults").innerHTML = "";
+  onLaunchTypeChange();
+  document.getElementById("formModal").classList.add("open");
+}
+
+function openEditModal(id, focusVndb = false) {
+  const g = allGames.find(x => x.id === id);
+  if (!g) return;
+  closeModal("detailModal");
+  editingGameId = id;
+  document.getElementById("formModalTitle").textContent = `⚙ 编辑《${g.title}》`;
+  document.getElementById("f_title").value = g.title || "";
+  document.getElementById("f_subtitle").value = g.subtitle || "";
+  document.getElementById("f_studio").value = g.studio || "";
+  document.getElementById("f_series").value = g.series || "";
+  document.getElementById("f_launch_type").value = g.launch_type || "exe";
+  document.getElementById("f_platform").value = g.platform || "";
+  document.getElementById("f_target").value = g.launch_target || "";
+  document.getElementById("f_iso").value = (g.launch_args && g.launch_args[0]) || "";
+  document.getElementById("f_workdir").value = g.workdir || "";
+  document.getElementById("f_savedir").value = g.save_dir || "";
+  document.getElementById("f_cover").value = g.cover || "";
+  document.getElementById("f_notes").value = g.notes || "";
+  document.getElementById("vndbQuery").value = g.subtitle || g.title || "";
+  document.getElementById("vndbResults").innerHTML = "";
+  onLaunchTypeChange();
+  document.getElementById("formModal").classList.add("open");
+  if (focusVndb) {
+    setTimeout(() => { document.getElementById("vndbQuery").focus(); searchVNDB(); }, 120);
+  }
+}
+
+async function pickFormTarget() {
+  const res = await api("/api/pick_file", { mode: "file_exe" });
+  if (res.ok && res.path) {
+    document.getElementById("f_target").value = res.path;
+    if (!document.getElementById("f_workdir").value) {
+      const dir = res.path.replace(/[\\/][^\\/]+$/, "");
+      document.getElementById("f_workdir").value = dir;
+      if (!document.getElementById("f_title").value) {
+        document.getElementById("f_title").value = dir.split(/[\\/]/).pop();
+      }
+    }
+  }
+}
+
+async function pickPathInto(inputId, mode) {
+  const res = await api("/api/pick_file", { mode });
+  if (res.ok && res.path) document.getElementById(inputId).value = res.path;
+}
+
+async function pickCoverForForm() {
+  const res = await api("/api/pick_file", { mode: "file_image", game_id: "" });
+  if (res.ok && res.path) {
+    document.getElementById("f_cover").value = res.path;
+    toast("已选择本地封面");
+  }
+}
+
+async function searchVNDB() {
+  const q = document.getElementById("vndbQuery").value.trim();
+  if (!q) return toast("请先输入搜索关键词");
+  const box = document.getElementById("vndbResults");
+  box.innerHTML = `<div style="grid-column:1/-1;color:var(--text-dim);font-size:12.5px;">正在搜索 VNDB 官方数据库...</div>`;
+  const res = await api("/api/vndb_search", { query: q });
+  if (!res.ok) {
+    box.innerHTML = `<div style="grid-column:1/-1;color:#ff8e9e;font-size:12.5px;">${escapeHtml(res.message)}</div>`;
+    return;
+  }
+  const items = (res.results || []).filter(x => x.image_url);
+  if (!items.length) {
+    box.innerHTML = `<div style="grid-column:1/-1;color:var(--text-dim);font-size:12.5px;">未找到结果，试试日文原名或英文罗马音。</div>`;
+    return;
+  }
+  box.innerHTML = items.map((it, i) => `
+    <div class="vndb-card" id="vc_${i}" onclick='selectVndbCover(${i}, ${JSON.stringify(it).replace(/'/g, "&#39;")})'>
+      <img src="${it.image_url}" loading="lazy" />
+      <div class="vtitle">${escapeHtml(it.alttitle || it.title)}</div>
+    </div>
+  `).join("");
+}
+
+async function selectVndbCover(idx, item) {
+  document.querySelectorAll(".vndb-card").forEach(el => el.classList.remove("selected"));
+  document.getElementById("vc_" + idx)?.classList.add("selected");
+  toast("正在下载高清封面到本地...");
+  const res = await api("/api/download_cover", { url: item.image_url, game_id: "" });
+  if (res.ok && res.path) {
+    document.getElementById("f_cover").value = res.path;
+    if (!document.getElementById("f_subtitle").value && (item.alttitle || item.title)) {
+      document.getElementById("f_subtitle").value = item.alttitle || item.title;
+    }
+    if (!document.getElementById("f_studio").value && item.studio) {
+      document.getElementById("f_studio").value = item.studio;
+    }
+    toast("已下载并应用 VNDB 封面！");
+  } else {
+    toast(res.message || "下载失败");
+  }
+}
+
+async function submitGameForm() {
+  const lt = document.getElementById("f_launch_type").value;
+  const coverVal = document.getElementById("f_cover").value.trim();
+  const payload = {
+    title: document.getElementById("f_title").value.trim(),
+    subtitle: document.getElementById("f_subtitle").value.trim(),
+    studio: document.getElementById("f_studio").value.trim() || "未知开发商",
+    series: document.getElementById("f_series").value.trim() || "独立游戏",
+    platform: document.getElementById("f_platform").value.trim() || (lt === "steam" ? "Steam" : "PC 独立"),
+    launch_type: lt,
+    launch_target: document.getElementById("f_target").value.trim(),
+    launch_args: lt === "ppsspp" && document.getElementById("f_iso").value.trim()
+      ? [document.getElementById("f_iso").value.trim()] : [],
+    workdir: document.getElementById("f_workdir").value.trim(),
+    save_dir: document.getElementById("f_savedir").value.trim(),
+    notes: document.getElementById("f_notes").value.trim(),
+  };
+  if (!payload.title) return toast("请输入游戏名称");
+
+  if (coverVal.startsWith("http://") || coverVal.startsWith("https://")) {
+    payload.cover_url = coverVal;
+  } else if (coverVal) {
+    payload.cover = coverVal;
+
+  }
+
+  if (editingGameId) {
+    payload.id = editingGameId;
+    const old = allGames.find(g=>g.id===editingGameId);
+    if (lt===old.launch_type) {
+      if (lt!=="ppsspp" || payload.launch_args[0]===old.launch_args?.[0]) delete payload.launch_args;
+      else payload.launch_args.push(...(old.launch_args||[]).slice(1));
+    }
+    if (payload.cover===old.cover) delete payload.cover;
+    if (payload.cover_url) {
+      const dl = await api("/api/download_cover", { url: payload.cover_url, game_id: editingGameId });
+      if (!dl.ok) return toast(dl.message);
+      if (dl.ok) { payload.cover = dl.path;  }
+    }
+    const res = await api("/api/update_game", payload);
+    if (res.ok) { closeModal("formModal"); await loadGames(); toast("保存成功！"); }
+    else toast(res.message || "保存失败");
+  } else {
+    const res = await api("/api/add_game", payload);
+    if (res.ok) { closeModal("formModal"); await loadGames(); toast(res.message || "已添加新游戏！"); }
+    else toast(res.message || "添加失败");
+  }
+}
+
+async function openScanModal() {
+  document.getElementById("scanModal").classList.add("open");
+  await loadGames(); // Also immediately refresh readiness of existing games
+  await runScan("");
+}
+
+async function pickAndScanDir() {
+  const res = await api("/api/pick_file", { mode: "dir" });
+  if (res.ok && res.path) {
+    await runScan(res.path);
+  }
+}
+
+async function runScan(customDir) {
+  const box = document.getElementById("scanResults");
+  const sub = document.getElementById("scanSubtitle");
+  box.innerHTML = `<div style="color:var(--text-dim);font-size:13px;">正在极速扫描 ${escapeHtml(customDir || "E:\\Galgame")} ...</div>`;
+  try {
+    const url = customDir ? `/api/scan_new?dir=${encodeURIComponent(customDir)}` : "/api/scan_new";
+    const res = await api(url);
+    if (!res.ok) {
+      box.innerHTML = `<div style="color:#ff8e9e;font-size:13px;">${escapeHtml(res.message || "扫描失败")}</div>`;
+      return;
+    }
+    const list = res.candidates || [];
+    sub.textContent = `已扫描 ${res.root}（耗时 ${res.elapsed_ms ?? 0} ms，发现 ${list.length} 个未收录游戏）`;
+    if (!list.length) {
+      box.innerHTML = `<div style="padding:26px;text-align:center;color:var(--text-dim);">当前目录内可启动的游戏均已收录！<br/><span style="font-size:12px;">也可以点右上角「📂 扫描其他目录...」扫 D / F 盘或其他文件夹。</span></div>`;
+      return;
+    }
+    box.innerHTML = list.map((c) => `
+      <div class="scan-item">
+        <div>
+          <strong>${escapeHtml(c.title)}</strong>
+          <div class="spath">${escapeHtml(c.launch_target || c.workdir)}</div>
+        </div>
+        <button class="btn btn-sm btn-primary" onclick='importScanned(${JSON.stringify(c).replace(/'/g, "&#39;")})'>一键导入</button>
+      </div>
+    `).join("");
+  } catch (e) {
+    box.innerHTML = `<div style="color:#ff8e9e;font-size:13px;">扫描请求异常：${escapeHtml(e.message || String(e))}</div>`;
+  }
+}
+
+function importScanned(c) { closeModal("scanModal"); openAddModal(c); }
+
+document.getElementById("searchInput").addEventListener("input", renderGrid);
+document.getElementById("statusFilter").addEventListener("change", renderGrid);
+document.getElementById("sortSelect").addEventListener("change", renderGrid);
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") {
+    closeModal("settings"); closeModal("stats");
+    closeModal("detailModal");
+    closeModal("formModal");
+    closeModal("scanModal");
+  }
+});
+
+// Keep heartbeat when visible; backend watchdog tracks the actual Windows HWND even when minimized
+setInterval(() => {
+  if (!document.hidden) {
+    fetch("/api/heartbeat", { method: "POST", headers: {"Content-Type":"application/json"}, body: "{}" }).catch(() => {});
+  }
+}, 5000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    fetch("/api/heartbeat", { method: "POST", headers: {"Content-Type":"application/json"}, body: "{}" }).catch(() => {});
+  }
+});
+
+loadGames();

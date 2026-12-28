@@ -1,3 +1,4 @@
+import snapshots
 import ctypes
 import ctypes.wintypes
 import io
@@ -34,7 +35,39 @@ DEFAULT_PORT = 19845
 os.makedirs(COVERS_DIR, exist_ok=True)
 os.makedirs(HEROES_DIR, exist_ok=True)
 
-DATA_LOCK = threading.Lock()
+DATA_LOCK = threading.RLock()
+ACTIVE = set()
+COOLDOWN = {}
+
+
+def track_session(proc, gid, auto):
+    start = time.monotonic()
+    proc.wait()
+    seconds = int(time.monotonic() - start)
+    try:
+        with DATA_LOCK:
+            games = load_games()
+            game = next((g for g in games if g["id"] == gid), None)
+            if game:
+                game["seconds"] = game.get("seconds", 0) + seconds
+                save_games(games)
+        if auto and game:
+            try:
+                snapshots.snapshot(game, True)
+                result = "已自动备份"
+            except Exception as exc:
+                result = "未自动备份：" + str(exc)
+            with DATA_LOCK:
+                games = load_games()
+                for item in games:
+                    if item["id"] == gid:
+                        item["backup_status"] = result
+                        save_games(games)
+                        break
+    finally:
+        with DATA_LOCK:
+            ACTIVE.discard(gid)
+
 LAST_HEARTBEAT = time.time()
 AUTO_EXIT_ON_IDLE = False
 SERVER_REF = None
@@ -176,6 +209,8 @@ def save_games(games):
         tmp = GAMES_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(games, f, ensure_ascii=False, indent=2)
+        if os.path.isfile(GAMES_FILE):
+            snapshots.save_library(GAMES_FILE)
         os.replace(tmp, GAMES_FILE)
 
 
@@ -261,7 +296,7 @@ def enrich_game(game):
 
     if ltype == "steam":
         g["ready"] = True
-        g["ready_label"] = "Steam 就绪"
+        g["ready_label"] = "Steam · 目录存在" if os.path.isdir(workdir) else "Steam · 安装状态未知"
         g["resolved_target"] = f"steam://rungameid/{target}"
     elif ltype == "ppsspp":
         iso_ok = bool(g.get("launch_args")) and os.path.isfile(g["launch_args"][0])
@@ -302,10 +337,23 @@ def enrich_game(game):
 
     g["save_exists"] = bool(g.get("save_dir")) and os.path.isdir(g["save_dir"])
     g["workdir_exists"] = bool(workdir) and os.path.isdir(workdir)
+    g["running"] = g["id"] in ACTIVE
+    try:
+        snapshots.paths(g)
+        g["can_backup"] = True
+    except (OSError, ValueError):
+        g["can_backup"] = False
     return g
 
 
-def launch_game_by_id(game_id, minimize_launcher=True):
+def launch_game_by_id(game_id, minimize_launcher=True, auto=False):
+    with DATA_LOCK:
+        if game_id in ACTIVE or time.monotonic() < COOLDOWN.get(game_id, 0):
+            return False, "游戏已运行或正在启动", None
+        return _launch(game_id, minimize_launcher, auto)
+
+
+def _launch(game_id, minimize_launcher, auto):
     games = load_games()
     idx = next((i for i, x in enumerate(games) if x["id"] == game_id), None)
     if idx is None:
@@ -365,8 +413,12 @@ def launch_game_by_id(game_id, minimize_launcher=True):
             bring_new_window_to_front(spawned_pid, before_hwnds, timeout=6.0)
             msg = f"已启动《{g['title']}》"
 
+        COOLDOWN[game_id] = time.monotonic() + 5
+        if ltype != "steam":
+            ACTIVE.add(game_id)
+            threading.Thread(target=track_session, args=(proc, game_id, auto and enrich_game(g)["can_backup"]), daemon=False).start()
         g["play_count"] = int(g.get("play_count", 0)) + 1
-        g["last_played"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+        g["last_played"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         if g.get("status") == "未玩":
             g["status"] = "在玩"
         games[idx] = g
@@ -379,10 +431,10 @@ def launch_game_by_id(game_id, minimize_launcher=True):
 def download_and_save_cover(url, prefix="custom"):
     if not requests:
         raise RuntimeError("requests 库不可用")
-    r = requests.get(url, headers={"User-Agent": "GalgameLauncher/1.0"}, timeout=20)
+    r = requests.get(url, headers={"User-Agent": "GalgameLauncher/2.0"}, timeout=20)
     r.raise_for_status()
     safe_prefix = re.sub(r"[^a-zA-Z0-9_-]", "_", prefix)[:40] or "cover"
-    fname = f"{safe_prefix}_{int(time.time())}.jpg"
+    fname = f"{safe_prefix}_{time.time_ns()}.jpg"
     out_path = os.path.join(COVERS_DIR, fname)
     if Image:
         im = Image.open(io.BytesIO(r.content)).convert("RGB")
@@ -545,10 +597,16 @@ class LauncherHandler(BaseHTTPRequestHandler):
 
         if path in ("/", "/index.html"):
             fp = os.path.join(BASE_DIR, "index.html")
-        elif path.startswith("/covers/") or path.startswith("/heroes/") or path in ("/icon.ico", "/icon.png", "/icon_chibi.ico", "/icon_chibi.png"):
+        elif path in ("/app.js", "/style.css"):
+            fp = os.path.join(BASE_DIR, path[1:])
+        elif path.startswith("/covers/") or path.startswith("/heroes/") or path in ("/icon.ico", "/icon.png", "/icon_custom_q.ico", "/icon_chibi.ico", "/icon_chibi.png"):
             rel = path.lstrip("/").replace("/", os.sep)
             fp = os.path.normpath(os.path.join(BASE_DIR, rel))
-            if not fp.startswith(os.path.normpath(BASE_DIR)):
+            folder = BASE_DIR
+            if path.startswith(("/covers/", "/heroes/")):
+                folder = os.path.join(BASE_DIR, path.split("/")[1])
+            allowed = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".ico")
+            if os.path.dirname(os.path.realpath(fp)) != folder or not fp.lower().endswith(allowed):
                 self.send_error(403)
                 return
         else:
@@ -577,6 +635,20 @@ class LauncherHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
+        if self.headers.get_content_type() != "application/json" and self.path != "/api/heartbeat":
+            return self.send_error(415)
+        origin = self.headers.get("Origin")
+        if origin and origin != f"http://127.0.0.1:{self.server.server_port}":
+            return self.send_error(403)
+        try:
+            if self.path in ("/api/update_game", "/api/delete_game", "/api/add_game", "/api/saves"):
+                with DATA_LOCK:
+                    return self.post_action()
+            return self.post_action()
+        except Exception as exc:
+            return self._send_json({"ok": False, "message": str(exc)}, 400)
+
+    def post_action(self):
         global LAST_HEARTBEAT
         LAST_HEARTBEAT = time.time()
         parsed = urllib.parse.urlparse(self.path)
@@ -595,9 +667,21 @@ class LauncherHandler(BaseHTTPRequestHandler):
             # let the window-existence watchdog handle genuine window close cleanly.
             return self._send_json({"ok": True})
 
+        if path == "/api/saves":
+            gid = body["id"]
+            game = next(g for g in load_games() if g["id"] == gid)
+            action = body.get("action")
+            if action != "list" and gid in ACTIVE:
+                raise ValueError("游戏运行中，请关闭后操作")
+            if action == "save":
+                snapshots.snapshot(game)
+            elif action == "restore":
+                snapshots.restore(game, body["version"])
+            return self._send_json({"ok": True, "versions": snapshots.history(game)})
+
         if path == "/api/launch":
             min_win = body.get("minimize_launcher", True)
-            ok, msg, game = launch_game_by_id(body.get("id", ""), minimize_launcher=bool(min_win))
+            ok, msg, game = launch_game_by_id(body.get("id", ""), minimize_launcher=bool(min_win), auto=bool(body.get("auto_backup")))
             return self._send_json({"ok": ok, "message": msg, "game": game})
 
         if path == "/api/open_dir":
@@ -620,7 +704,11 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": False, "message": "未找到游戏"}, 404)
             allowed = ("title", "subtitle", "studio", "series", "platform", "cover", "hero",
                        "launch_type", "launch_target", "launch_args", "workdir", "save_dir",
-                       "status", "favorite", "notes")
+                       "status", "favorite", "notes", "routes")
+            if gid in ACTIVE and any(k in body for k in ("save_dir", "workdir", "launch_target") if k in body and body[k] != games[idx].get(k)):
+                raise ValueError("请在游戏退出后修改启动和存档路径")
+            if "cover" in body and "hero" not in body and games[idx].get("hero") in ("", None, games[idx].get("cover")):
+                body["hero"] = body["cover"]
             for k in allowed:
                 if k in body:
                     games[idx][k] = body[k]
@@ -632,7 +720,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
             if not title:
                 return self._send_json({"ok": False, "message": "游戏名称不能为空"}, 400)
             games = load_games()
-            gid = f"custom_{int(time.time())}"
+            gid = f"custom_{time.time_ns()}"
             cover = body.get("cover", "")
             cover_url = (body.get("cover_url") or "").strip()
             if cover_url and not cover:
@@ -674,6 +762,8 @@ class LauncherHandler(BaseHTTPRequestHandler):
 
         if path == "/api/delete_game":
             gid = body.get("id", "")
+            if gid in ACTIVE:
+                raise ValueError("请先关闭游戏")
             games = load_games()
             new_games = [g for g in games if g["id"] != gid]
             if len(new_games) == len(games):
@@ -690,7 +780,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
             if mode == "file_image":
                 ext = os.path.splitext(picked)[1].lower() or ".jpg"
                 gid = body.get("game_id") or "custom"
-                fname = f"{re.sub(r'[^a-zA-Z0-9_-]', '_', gid)}_{int(time.time())}{ext}"
+                fname = f"{re.sub(r'[^a-zA-Z0-9_-]', '_', gid)}_{time.time_ns()}{ext}"
                 out = os.path.join(COVERS_DIR, fname)
                 if Image:
                     im = Image.open(picked).convert("RGB")
@@ -703,14 +793,6 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 else:
                     shutil.copy2(picked, out)
                 rel = f"covers/{fname}"
-                if body.get("game_id"):
-                    games = load_games()
-                    for g in games:
-                        if g["id"] == body["game_id"]:
-                            g["cover"] = rel
-                            g["hero"] = rel
-                            save_games(games)
-                            break
                 return self._send_json({"ok": True, "path": rel})
             return self._send_json({"ok": True, "path": picked})
 
@@ -728,7 +810,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
                         "fields": "id, title, alttitle, released, image.url, image.dims, developers.name",
                         "results": 8,
                     },
-                    headers={"User-Agent": "GalgameLauncher/1.0"},
+                    headers={"User-Agent": "GalgameLauncher/2.0"},
                     timeout=15,
                 )
                 r.raise_for_status()
@@ -755,14 +837,6 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": False, "message": "封面链接为空"})
             try:
                 rel = download_and_save_cover(url, gid)
-                if body.get("game_id"):
-                    games = load_games()
-                    for g in games:
-                        if g["id"] == gid:
-                            g["cover"] = rel
-                            g["hero"] = rel
-                            save_games(games)
-                            break
                 return self._send_json({"ok": True, "path": rel})
             except Exception as e:
                 return self._send_json({"ok": False, "message": f"下载失败：{e}"})
@@ -808,7 +882,7 @@ def start_server(port=DEFAULT_PORT, auto_exit=False):
             while True:
                 has_win = _launcher_window_exists()
                 recent_hb = (time.time() - LAST_HEARTBEAT) < 10
-                if has_win or recent_hb:
+                if has_win or recent_hb or ACTIVE:
                     missing_streak = 0
                 else:
                     missing_streak += 1
