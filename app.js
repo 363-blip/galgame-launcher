@@ -1,14 +1,18 @@
+let clickTimer, detailId;
 const $ = id => document.getElementById(id);
 const busy = new Set();
-let previewTimer, clickTimer, detailId;
 const duration = (n=0) => Math.floor(n/3600)+" 小时 "+Math.floor(n%3600/60)+" 分";
+function playTime(g) {
+  if (!g.seconds) return "暂无记录";
+  return g.seconds < 60 ? "不足 1 分钟" : duration(g.seconds);
+}
 function showPanel(id){ $(id).classList.add("open"); }
 function showStats(){
   const games = allGames.slice().sort((a,b)=>(b.seconds||0)-(a.seconds||0));
   $("summary").innerHTML = `<h3>${duration(games.reduce((n,g)=>n+(g.seconds||0),0))}</h3>
-  <p>累计启动 ${games.reduce((n,g)=>n+(g.play_count||0),0)} 次　·　已通关 ${games.filter(g=>g.status==="已通关").length} 部</p>
-  <p>时长从 2.0 起按本地启动进程退出时结算，Steam 仅记录启动次数。</p>`+
-  games.filter(g=>g.play_count).map(g=>`<label>${escapeHtml(g.title)}<span>${g.launch_type==="steam"?g.play_count+" 次":duration(g.seconds)}</span></label>`).join("");
+  <p>在玩 ${games.filter(g=>g.status==="在玩").length} 部　·　已通关 ${games.filter(g=>g.status==="已通关").length} 部</p>
+  <p>时长从 2.0 起按本地启动进程退出时结算。</p>`+
+  games.filter(g=>g.play_count && g.launch_type!=="steam").map(g=>`<label>${escapeHtml(g.title)}<span>${playTime(g)}</span></label>`).join("");
   showPanel("stats");
 }
 function directory(id,save){
@@ -18,22 +22,12 @@ function directory(id,save){
   openDir(path);
 }
 function home(){
-  clearTimeout(previewTimer);
   const recent=allGames.find(g=>g.id===recentId());
   renderSpotlight(recent);
 }
-$("spotlight").onmouseenter=()=>clearTimeout(previewTimer);
-$("spotlight").onmouseleave=()=>{if(!detailId && spotlightId!==recentId()) leavePreview()};
+
 function recentId(){
   return allGames.slice().sort((a,b)=>(b.last_played||"").localeCompare(a.last_played||""))[0]?.id;
-}
-function queuePreview(id){
-  clearTimeout(previewTimer);
-  previewTimer=setTimeout(()=>previewGame(id),230);
-}
-function leavePreview(){
-  clearTimeout(previewTimer);
-  if(!detailId && spotlightId!==recentId()) previewTimer=setTimeout(home,350);
 }
 function cardClick(e,id){
   if(e.target.closest("button,.status-dot")) return;
@@ -41,12 +35,13 @@ function cardClick(e,id){
   if(e.detail===2) return launchGame(id,e);
   if(e.detail===1) clickTimer=setTimeout(()=>openDetail(id),310);
 }
-for(const [id,def] of Object.entries({density:26,speed:75,opacity:55,size:"medium"})){
+for(const [id,def] of Object.entries({art:72,density:26,speed:75,opacity:55,size:"medium"})){
   const input=$(id);
   input.value=localStorage.getItem("gal_"+id)||def;
   input.oninput=()=>{
     localStorage.setItem("gal_"+id,input.value);
     document.documentElement.dataset.size=$("size").value;
+    document.documentElement.style.setProperty("--art",$("art").value/100);
     $("sakuraCanvas").style.opacity=$("opacity").value/100;
   };
 }
@@ -279,7 +274,12 @@ async function api(url, data = null) {
 }
 
 function setBackdrop(url) {
-  if (!url || url === currentBgUrl) return;
+  if (url === currentBgUrl) return;
+  if (!url) {
+    currentBgUrl = "";
+    $("bg" + activeBg).classList.remove("active");
+    return;
+  }
   currentBgUrl = url;
   const next = activeBg === "A" ? "B" : "A";
   const nextEl = document.getElementById("bg" + next);
@@ -311,16 +311,16 @@ function statusClass(status) {
 
 function renderSpotlight(g) {
   const el = document.getElementById("spotlight");
-  if (!g) { el.style.display = "none"; return; }
+  if (!g) { el.style.display = "none"; setBackdrop(""); return; }
   spotlightId = g.id;
   el.style.display = "grid";
   const heroSrc = g.hero || g.cover ? "/" + encodeURI(g.hero || g.cover) : "";
   const coverSrc = g.cover ? "/" + g.cover : "";
-  if (g.hero || g.cover) setBackdrop(heroSrc);
+  setBackdrop(g.cover ? "/" + encodeURI(g.cover) : heroSrc);
 
-  el.classList.toggle("portrait-bg",g.hero===g.cover);
+  const note=escapeHtml(g.notes || g.subtitle || g.title);
   el.innerHTML = `
-    <div class="spotlight-bg" style="background-image:url('${heroSrc.replace(/'/g, "\\'")}')"></div>
+    <div class="spotlight-bg" ${!g.hero || g.hero===g.cover ? "hidden" : ""} style="background-image:url('${heroSrc.replace(/'/g, "\\'")}')"></div>
     <div class="spot-cover" onclick="openDetail('${g.id}')" style="cursor:pointer;">
       ${coverSrc ? `<img src="${escapeHtml(coverSrc)}" alt="${escapeHtml(g.title)}" />` : `<div class="card-placeholder">🎮</div>`}
     </div>
@@ -330,27 +330,37 @@ function renderSpotlight(g) {
         <span class="badge ${badgeClass(g)}">${escapeHtml(!g.ready ? g.ready_label : (g.platform || "PC"))}</span>
 
         <span class="badge">${escapeHtml(g.studio)}</span>
+
       </div>
       <div class="spot-title">
         <span>${escapeHtml(g.title)}</span>
         <span class="spot-sub">${escapeHtml(g.subtitle || "")}</span>
       </div>
-      <div class="history">${g.last_played ? "上次游玩 " + escapeHtml(g.last_played) : "尚未启动"}　·　${g.play_count || 0} 次${!g.seconds?"":"　·　"+duration(g.seconds)}</div>
+      <div class="vn-dialogue">
+        <span class="vn-nameplate">${escapeHtml(g.status || "未玩")}</span>
+        <span class="vn-note" title="${note}">${note}</span>
+        <span class="vn-cursor">▼</span>
+      </div>
       <div class="spot-actions">
         <button class="btn btn-primary btn-start-big" onclick="launchGame('${g.id}')">
           ${g.ready ? (g.last_played ? "▶  继续游玩" : "▶  启动游戏") : "📂 打开目录"}
         </button>
-        <button class="btn" onclick="directory('${g.id}',false)">游戏目录</button>
-        <button class="btn" onclick="directory('${g.id}',true)">存档目录</button>
-        <button class="btn" onclick="openDetail('${g.id}')">查看详情</button>
+        <button class="btn" onclick="directory('${g.id}',false)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z M3 10h18"/></svg>游戏目录</button>
+        <button class="btn" onclick="directory('${g.id}',true)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h13l3 3v13H4Z M8 4v6h8V4 M8 20v-6h8v6"/></svg>存档目录</button>
+        <button class="btn" onclick="openDetail('${g.id}')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>查看详情</button>
       </div>
     </div>
+    ${g.launch_type==="steam" ? "" : `<aside class="time-panel">
+      <span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>累计游玩</span>
+      <strong>${playTime(g)}</strong>
+      ${g.last_played ? `<small>上次游玩　${escapeHtml(g.last_played.slice(0,16))}</small>` : ""}
+    </aside>`}
   `;
 }
 
 function previewGame(id) {
   const g = allGames.find(x => x.id === id);
-  if (g && g.id !== spotlightId) renderSpotlight(g);
+  if (!detailId && g && g.id !== spotlightId) renderSpotlight(g);
 }
 
 async function loadGames() {
@@ -433,8 +443,8 @@ function getFilteredGames() {
 
   if (sort === "recent" || (sort === "default" && currentFilter === "recent")) {
     list = [...list].sort((a, b) => (b.last_played || "").localeCompare(a.last_played || ""));
-  } else if (sort === "plays") {
-    list = [...list].sort((a, b) => (b.play_count || 0) - (a.play_count || 0));
+  } else if (sort === "duration") {
+    list = [...list].sort((a, b) => (b.seconds || 0) - (a.seconds || 0));
   } else if (sort === "title") {
     list = [...list].sort((a, b) => a.title.localeCompare(b.title, "zh-CN"));
   }
@@ -469,7 +479,7 @@ function renderGrid() {
     const bText = !g.ready ? g.ready_label : (g.platform || "PC");
     tpl.innerHTML = `
       <div class="card"
-           tabindex="0" onkeydown="if(event.target===this && event.key==='Enter')openDetail('${g.id}')" onmouseleave="leavePreview()" onmouseenter="queuePreview('${g.id}')"
+           tabindex="0" onkeydown="if(event.target===this && event.key==='Enter')openDetail('${g.id}')" onfocus="previewGame('${g.id}')" onmouseenter="previewGame('${g.id}')"
            onclick="cardClick(event,'${g.id}')">
         ${coverSrc
           ? `<img class="cover" src="${escapeHtml(coverSrc)}" alt="${escapeHtml(g.title)}" loading="lazy" />`
@@ -483,6 +493,7 @@ function renderGrid() {
           </div>
         </div>
         <div class="card-hover-actions">
+          ${g.launch_type==="steam" ? "" : `<span class="mini-time">累计游玩 · ${playTime(g)}</span>`}
           <button class="quick-play" onclick="launchGame('${g.id}', event)">${g.running ? "运行中" : g.ready ? "▶ 启动" : "📂 打开目录"}</button>
         </div>
         <div class="card-badges">
@@ -563,7 +574,6 @@ async function openDir(path) {
 function openDetail(id) {
   const g = allGames.find(x => x.id === id);
   if (!g) return;
-  clearTimeout(previewTimer);
   detailId=id;
   renderSpotlight(g);
 
@@ -586,6 +596,7 @@ function openDetail(id) {
         <div class="detail-tags">
           <span class="badge ${badgeClass(g)}">${escapeHtml(g.platform || "PC")}</span>
           <span class="badge">${escapeHtml(g.studio)}</span>
+
           <span class="badge">${escapeHtml(g.series)}</span>
           <span class="badge ${g.ready ? "pc" : "warn"}">${escapeHtml(g.ready_label)}</span>
         </div>
@@ -594,8 +605,8 @@ function openDetail(id) {
           <button class="btn btn-primary btn-launch" onclick="launchGame('${g.id}')">
             ${g.ready ? "▶ 启动游戏" : "📂 打开目录"}
           </button>
-          <button class="btn" onclick="directory('${g.id}',false)">游戏目录</button>
-          <button class="btn" onclick="directory('${g.id}',true)">存档目录</button>
+          <button class="btn" onclick="directory('${g.id}',false)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z M3 10h18"/></svg>游戏目录</button>
+          <button class="btn" onclick="directory('${g.id}',true)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h13l3 3v13H4Z M8 4v6h8V4 M8 20v-6h8v6"/></svg>存档目录</button>
         </div>
 
         <div class="status-seg">
@@ -606,8 +617,8 @@ function openDetail(id) {
 
         <div id="extras"></div><div class="info-grid">
           <div class="info-item">
-            <label>启动次数 / 最近游玩</label>
-            <div class="val">${g.play_count || 0} 次 · ${g.last_played || "尚未通过启动器启动"}</div>
+            <label>最近游玩</label>
+            <div class="val">${g.last_played || "尚未通过启动器启动"}</div>
           </div>
           <div class="info-item">
             <label>启动目标</label>
@@ -666,7 +677,7 @@ async function removeGame(id) {
   } else toast(res.message);
 }
 
-function closeModal(id) { if(id==="detailModal"){ detailId=null; home(); } document.getElementById(id).classList.remove("open"); }
+function closeModal(id) { if(id==="detailModal"){ detailId=null; } document.getElementById(id).classList.remove("open"); }
 
 function onLaunchTypeChange() {
   const lt = document.getElementById("f_launch_type").value;
