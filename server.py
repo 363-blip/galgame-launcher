@@ -1,0 +1,828 @@
+import ctypes
+import ctypes.wintypes
+import io
+import json
+import mimetypes
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+try:
+    import requests
+except Exception:
+    requests = None
+
+try:
+    from PIL import Image
+except Exception:
+    Image = None
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+GAMES_FILE = os.path.join(BASE_DIR, "games.json")
+COVERS_DIR = os.path.join(BASE_DIR, "covers")
+HEROES_DIR = os.path.join(BASE_DIR, "heroes")
+GALGAME_ROOT = r"E:\Galgame"
+DEFAULT_PORT = 19845
+
+os.makedirs(COVERS_DIR, exist_ok=True)
+os.makedirs(HEROES_DIR, exist_ok=True)
+
+DATA_LOCK = threading.Lock()
+LAST_HEARTBEAT = time.time()
+AUTO_EXIT_ON_IDLE = False
+SERVER_REF = None
+
+# ---------------- Win32 Foreground Window Helpers ----------------
+user32 = ctypes.windll.user32
+kernel32 = ctypes.windll.kernel32
+
+SW_SHOW = 5
+SW_MINIMIZE = 6
+SW_RESTORE = 9
+HWND_TOPMOST = -1
+HWND_NOTOPMOST = -2
+SWP_NOMOVE = 0x0002
+SWP_NOSIZE = 0x0001
+SWP_SHOWWINDOW = 0x0040
+ASFW_ANY = -1
+STARTF_USESHOWWINDOW = 0x00000001
+SW_SHOWNORMAL = 1
+
+
+def _enum_visible_windows():
+    """Return list of (hwnd, pid, title) for all visible top-level windows."""
+    results = []
+    EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+
+    def cb(hwnd, lparam):
+        if user32.IsWindowVisible(hwnd):
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length > 0:
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                pid = ctypes.wintypes.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                results.append((hwnd, pid.value, buf.value))
+        return True
+
+    user32.EnumWindows(EnumWindowsProc(cb), 0)
+    return results
+
+
+def _force_foreground_hwnd(hwnd):
+    """Reliably bring a window to the very top of the screen bypassing Windows foreground lock."""
+    try:
+        user32.AllowSetForegroundWindow(ASFW_ANY)
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_RESTORE)
+        else:
+            user32.ShowWindow(hwnd, SW_SHOW)
+
+        fg_hwnd = user32.GetForegroundWindow()
+        cur_tid = kernel32.GetCurrentThreadId()
+        fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
+        target_tid = user32.GetWindowThreadProcessId(hwnd, None)
+
+        if fg_tid and fg_tid != cur_tid:
+            user32.AttachThreadInput(fg_tid, cur_tid, True)
+        if target_tid and target_tid != cur_tid:
+            user32.AttachThreadInput(target_tid, cur_tid, True)
+
+        # Brief topmost flash guarantees Z-order jumps above Edge / fullscreen windows
+        user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+        user32.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+        user32.SetActiveWindow(hwnd)
+
+        if fg_tid and fg_tid != cur_tid:
+            user32.AttachThreadInput(fg_tid, cur_tid, False)
+        if target_tid and target_tid != cur_tid:
+            user32.AttachThreadInput(target_tid, cur_tid, False)
+    except Exception:
+        pass
+
+
+def minimize_launcher_window():
+    """Minimize the launcher's Edge app window so the launched game takes center stage."""
+    try:
+        for hwnd, pid, title in _enum_visible_windows():
+            if "Galgame 启动器" in title:
+                user32.ShowWindow(hwnd, SW_MINIMIZE)
+    except Exception:
+        pass
+
+
+def bring_new_window_to_front(target_pid=None, before_hwnds=None, timeout=6.0):
+    """Watch for the launched game's window (by PID or newly appeared top-level window) and focus it."""
+    before = set(before_hwnds or [])
+
+    def worker():
+        deadline = time.time() + timeout
+        focused = set()
+        while time.time() < deadline:
+            wins = _enum_visible_windows()
+            # 1. Exact PID match first
+            if target_pid:
+                for hwnd, pid, title in wins:
+                    if pid == target_pid and hwnd not in focused and "Galgame 启动器" not in title:
+                        _force_foreground_hwnd(hwnd)
+                        focused.add(hwnd)
+                        time.sleep(0.35)
+                        _force_foreground_hwnd(hwnd)
+                        return
+            # 2. Newly created window (for wrapper launchers / Steam games spawning child process)
+            for hwnd, pid, title in wins:
+                if hwnd not in before and hwnd not in focused and "Galgame 启动器" not in title:
+                    low = title.lower()
+                    if any(skip in low for skip in ("default ime", "msctfime", "program manager", "steam webhelper")):
+                        continue
+                    _force_foreground_hwnd(hwnd)
+                    focused.add(hwnd)
+                    time.sleep(0.35)
+                    _force_foreground_hwnd(hwnd)
+                    return
+            time.sleep(0.2)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def spawn_foreground(cmd, cwd=None):
+    user32.AllowSetForegroundWindow(ASFW_ANY)
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= STARTF_USESHOWWINDOW
+    si.wShowWindow = SW_SHOWNORMAL
+    return subprocess.Popen(cmd, cwd=cwd, startupinfo=si)
+
+
+# ---------------- Data & Detection ----------------
+def load_games():
+    with DATA_LOCK:
+        if not os.path.exists(GAMES_FILE):
+            return []
+        with open(GAMES_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+
+def save_games(games):
+    with DATA_LOCK:
+        tmp = GAMES_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(games, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, GAMES_FILE)
+
+
+SKIP_ASSET_DIRS = {
+    "bgm", "voice", "htvoice", "koe", "g00", "wav", "mov", "se", "image", "cg",
+    "dat", "ptclpi", "fes", "config", "cursor", "manual", "dic", "save",
+    "savedata", "save_chs", "amgm_tg_save", "plugin", "screenshots", "截图",
+    "模拟器", "全cg存档", "原版备份", "汉化补丁备份", "机翻补丁备份",
+    "ex1", "ex2", "ex3", "ex4", "ex5", "ex6",
+}
+
+
+def _score_exe_candidates(directory, depth=0):
+    ignore_tokens = ("unins", "setup", "install", "crash", "config", "redist", "dxsetup", "vcredist", "._cache_", "bootmenu")
+    found = []
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        return found
+    for entry in entries:
+        try:
+            if not entry.is_file():
+                continue
+        except OSError:
+            continue
+        fn = entry.name
+        if not fn.lower().endswith(".exe") or fn.startswith("."):
+            continue
+        low = fn.lower()
+        if any(tok in low for tok in ignore_tokens):
+            continue
+        score = 0
+        if "chs" in low or "_cn" in low or "中文" in low or "汉化" in low:
+            score += 50
+        if "启动" in low:
+            score += 40
+        if depth == 0:
+            score += 20
+        try:
+            size_mb = entry.stat().st_size / (1024 * 1024)
+        except OSError:
+            size_mb = 0
+        found.append((score, size_mb, entry.path))
+    return found
+
+
+def find_best_exe(folder, preferred_target=""):
+    """Ultra-fast shallow exe detector using os.scandir (skips voice/CG asset trees)."""
+    if preferred_target and os.path.isfile(preferred_target):
+        return preferred_target
+    if not folder or not os.path.isdir(folder):
+        return ""
+
+    # Level 0 first (instant, handles 99% of galgames)
+    candidates = _score_exe_candidates(folder, depth=0)
+    if candidates:
+        candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        return candidates[0][2]
+
+    # Level 1 fallback only if root has no exe (e.g. single wrapper folder)
+    try:
+        for entry in os.scandir(folder):
+            if not entry.is_dir():
+                continue
+            dlow = entry.name.lower()
+            if dlow in SKIP_ASSET_DIRS or any(tok in dlow for tok in ("备份", "backup", "补丁", "patch", "voice", "ボイス")):
+                continue
+            candidates.extend(_score_exe_candidates(entry.path, depth=1))
+    except OSError:
+        pass
+
+    if not candidates:
+        return ""
+    candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return candidates[0][2]
+
+
+def enrich_game(game):
+    g = dict(game)
+    ltype = g.get("launch_type", "exe")
+    workdir = g.get("workdir", "")
+    target = g.get("launch_target", "")
+
+    if ltype == "steam":
+        g["ready"] = True
+        g["ready_label"] = "Steam 就绪"
+        g["resolved_target"] = f"steam://rungameid/{target}"
+    elif ltype == "ppsspp":
+        iso_ok = bool(g.get("launch_args")) and os.path.isfile(g["launch_args"][0])
+        emu_ok = os.path.isfile(target)
+        g["ready"] = iso_ok and emu_ok
+        g["ready_label"] = "PPSSPP 就绪" if g["ready"] else "缺少模拟器或 ISO"
+        g["resolved_target"] = target
+    elif ltype == "folder_auto":
+        found = find_best_exe(workdir, target)
+        if found:
+            g["ready"] = True
+            g["ready_label"] = f"就绪 ({os.path.basename(found)})"
+            g["resolved_target"] = found
+        else:
+            has_archive = False
+            if os.path.isdir(workdir):
+                for fn in os.listdir(workdir):
+                    if fn.lower().endswith((".7z", ".zip", ".rar")):
+                        has_archive = True
+                        break
+            g["ready"] = False
+            g["ready_label"] = "内层压缩包待解压" if has_archive else "缺少启动 exe"
+            g["resolved_target"] = ""
+    else:
+        ok = os.path.isfile(target)
+        g["ready"] = ok
+        g["ready_label"] = "就绪" if ok else "找不到启动文件"
+        g["resolved_target"] = target if ok else ""
+
+    cover_rel = g.get("cover", "")
+    cover_abs = os.path.join(BASE_DIR, cover_rel.replace("/", os.sep)) if cover_rel else ""
+    if not cover_abs or not os.path.isfile(cover_abs):
+        g["cover"] = ""
+    hero_rel = g.get("hero", "")
+    hero_abs = os.path.join(BASE_DIR, hero_rel.replace("/", os.sep)) if hero_rel else ""
+    if not hero_abs or not os.path.isfile(hero_abs):
+        g["hero"] = g["cover"]
+
+    g["save_exists"] = bool(g.get("save_dir")) and os.path.isdir(g["save_dir"])
+    g["workdir_exists"] = bool(workdir) and os.path.isdir(workdir)
+    return g
+
+
+def launch_game_by_id(game_id, minimize_launcher=True):
+    games = load_games()
+    idx = next((i for i, x in enumerate(games) if x["id"] == game_id), None)
+    if idx is None:
+        return False, "未找到该游戏条目", None
+
+    g = games[idx]
+    ltype = g.get("launch_type", "exe")
+    workdir = g.get("workdir", "")
+    target = g.get("launch_target", "")
+    args = g.get("launch_args") or []
+
+    before_hwnds = [h for h, _, _ in _enum_visible_windows()]
+    user32.AllowSetForegroundWindow(ASFW_ANY)
+
+    try:
+        spawned_pid = None
+        if ltype == "steam":
+            if minimize_launcher:
+                minimize_launcher_window()
+            os.startfile(f"steam://rungameid/{target}")
+            bring_new_window_to_front(None, before_hwnds, timeout=10.0)
+            msg = f"已通过 Steam 启动《{g['title']}》"
+        elif ltype == "ppsspp":
+            if not os.path.isfile(target):
+                return False, f"找不到 PPSSPP：{target}", None
+            if not args or not os.path.isfile(args[0]):
+                return False, "找不到对应的 PSP ISO 镜像文件", None
+            if minimize_launcher:
+                minimize_launcher_window()
+            proc = spawn_foreground([target, args[0]], cwd=workdir or os.path.dirname(target))
+            spawned_pid = proc.pid
+            bring_new_window_to_front(spawned_pid, before_hwnds, timeout=6.0)
+            msg = f"已通过 PPSSPP 启动《{g['title']}》"
+        elif ltype == "folder_auto":
+            exe = find_best_exe(workdir, target)
+            if not exe:
+                if os.path.isdir(workdir):
+                    os.startfile(workdir)
+                    return False, "目录内目前是内层压缩包，已为你打开目录，解压后再点即可直接启动！", None
+                return False, "找不到游戏目录与启动文件", None
+            if minimize_launcher:
+                minimize_launcher_window()
+            proc = spawn_foreground([exe] + list(args), cwd=os.path.dirname(exe))
+            spawned_pid = proc.pid
+            bring_new_window_to_front(spawned_pid, before_hwnds, timeout=6.0)
+            msg = f"已启动《{g['title']}》（{os.path.basename(exe)}）"
+        else:
+            exe = target if os.path.isfile(target) else find_best_exe(workdir)
+            if not exe:
+                if os.path.isdir(workdir):
+                    os.startfile(workdir)
+                return False, f"找不到启动文件：{target}，已为你打开游戏目录", None
+            if minimize_launcher:
+                minimize_launcher_window()
+            proc = spawn_foreground([exe] + list(args), cwd=workdir or os.path.dirname(exe))
+            spawned_pid = proc.pid
+            bring_new_window_to_front(spawned_pid, before_hwnds, timeout=6.0)
+            msg = f"已启动《{g['title']}》"
+
+        g["play_count"] = int(g.get("play_count", 0)) + 1
+        g["last_played"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+        if g.get("status") == "未玩":
+            g["status"] = "在玩"
+        games[idx] = g
+        save_games(games)
+        return True, msg, enrich_game(g)
+    except Exception as e:
+        return False, f"启动失败：{e}", None
+
+
+def download_and_save_cover(url, prefix="custom"):
+    if not requests:
+        raise RuntimeError("requests 库不可用")
+    r = requests.get(url, headers={"User-Agent": "GalgameLauncher/1.0"}, timeout=20)
+    r.raise_for_status()
+    safe_prefix = re.sub(r"[^a-zA-Z0-9_-]", "_", prefix)[:40] or "cover"
+    fname = f"{safe_prefix}_{int(time.time())}.jpg"
+    out_path = os.path.join(COVERS_DIR, fname)
+    if Image:
+        im = Image.open(io.BytesIO(r.content)).convert("RGB")
+        w, h = im.size
+        if w > 720:
+            im = im.resize((720, int(h * 720 / w)), Image.Resampling.LANCZOS)
+        im.save(out_path, "JPEG", quality=92, optimize=True)
+    else:
+        with open(out_path, "wb") as f:
+            f.write(r.content)
+    return f"covers/{fname}"
+
+
+def pick_file_dialog(mode="file_exe", initial_dir=GALGAME_ROOT):
+    import tkinter as tk
+    from tkinter import filedialog
+
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    try:
+        init = initial_dir if initial_dir and os.path.isdir(initial_dir) else GALGAME_ROOT
+        if mode == "dir":
+            res = filedialog.askdirectory(initialdir=init, title="选择目录")
+        elif mode == "file_image":
+            res = filedialog.askopenfilename(
+                initialdir=init,
+                title="选择游戏封面图片",
+                filetypes=[("图片文件", "*.jpg;*.jpeg;*.png;*.webp;*.bmp"), ("所有文件", "*.*")],
+            )
+        elif mode == "file_iso":
+            res = filedialog.askopenfilename(
+                initialdir=init,
+                title="选择模拟器镜像 (ISO/CSO)",
+                filetypes=[("镜像文件", "*.iso;*.cso"), ("所有文件", "*.*")],
+            )
+        else:
+            res = filedialog.askopenfilename(
+                initialdir=init,
+                title="选择游戏启动程序 (.exe)",
+                filetypes=[("可执行程序", "*.exe;*.bat;*.cmd;*.lnk"), ("所有文件", "*.*")],
+            )
+        return res or ""
+    finally:
+        root.destroy()
+
+
+def scan_new_games(root_dir=None):
+    t0 = time.perf_counter()
+    scan_root = root_dir if (root_dir and os.path.isdir(root_dir)) else GALGAME_ROOT
+    games = load_games()
+    known_dirs = {os.path.normcase(os.path.normpath(g.get("workdir", ""))) for g in games if g.get("workdir")}
+    ignore_top = {"launcher", "_补丁与压缩包备份", "covers", "heroes", "$recycle.bin", "system volume information"}
+    found = []
+    if not os.path.isdir(scan_root):
+        return found, 0
+
+    def inspect_candidate(path, series_hint=""):
+        norm = os.path.normcase(os.path.normpath(path))
+        if norm in known_dirs:
+            return
+        for kd in known_dirs:
+            if kd.startswith(norm + os.sep):
+                return
+        exe = find_best_exe(path)
+        has_iso = False
+        iso_path = ""
+        if not exe:
+            try:
+                for ent in os.scandir(path):
+                    if ent.is_file() and ent.name.lower().endswith((".iso", ".cso")):
+                        has_iso = True
+                        iso_path = ent.path
+                        break
+            except OSError:
+                pass
+        if exe or has_iso:
+            found.append({
+                "title": os.path.basename(path),
+                "series": series_hint or "独立游戏",
+                "workdir": path,
+                "launch_type": "exe" if exe else "ppsspp",
+                "launch_target": exe if exe else r"E:\xiaoji\Emulator\PSP\PPSSPPWindows\PPSSPPWindows.exe",
+                "iso": iso_path,
+                "platform": "PC 独立" if exe else "PSP",
+            })
+
+    try:
+        top_entries = list(os.scandir(scan_root))
+    except OSError:
+        top_entries = []
+
+    for ent in top_entries:
+        if not ent.is_dir():
+            continue
+        if ent.name.lower() in ignore_top or ent.name.startswith(".") or ent.name.startswith("_"):
+            continue
+        full = ent.path
+        norm = os.path.normcase(os.path.normpath(full))
+        if norm in known_dirs:
+            continue
+        # Check if this directory directly has an exe/iso OR is a series container holding game subfolders
+        direct_exe = find_best_exe(full)
+        if direct_exe:
+            inspect_candidate(full, series_hint="独立游戏")
+        else:
+            try:
+                for sub in os.scandir(full):
+                    if not sub.is_dir():
+                        continue
+                    if sub.name.lower() in SKIP_ASSET_DIRS or sub.name.startswith("."):
+                        continue
+                    inspect_candidate(sub.path, series_hint=ent.name.split("(")[0].strip())
+            except OSError:
+                pass
+
+    elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    return found, elapsed_ms
+
+
+class LauncherHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+    def _send_json(self, data, status=200):
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json(self):
+        length = int(self.headers.get("Content-Length", 0))
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        return json.loads(raw.decode("utf-8"))
+
+    def do_GET(self):
+        global LAST_HEARTBEAT
+        LAST_HEARTBEAT = time.time()
+        parsed = urllib.parse.urlparse(self.path)
+        path = urllib.parse.unquote(parsed.path)
+
+        if path == "/api/ping":
+            return self._send_json({"ok": True, "app": "GalgameLauncher"})
+
+        if path == "/api/games":
+            games = [enrich_game(g) for g in load_games()]
+            return self._send_json({"ok": True, "games": games})
+
+        if path == "/api/scan_new":
+            qs = urllib.parse.parse_qs(parsed.query)
+            custom_dir = (qs.get("dir") or [""])[0]
+            try:
+                cands, ms = scan_new_games(custom_dir or None)
+                return self._send_json({"ok": True, "candidates": cands, "elapsed_ms": ms, "root": custom_dir or GALGAME_ROOT})
+            except Exception as e:
+                return self._send_json({"ok": False, "candidates": [], "message": f"扫描出错：{e}"})
+
+        if path in ("/", "/index.html"):
+            fp = os.path.join(BASE_DIR, "index.html")
+        elif path.startswith("/covers/") or path.startswith("/heroes/") or path in ("/icon.ico", "/icon.png", "/icon_chibi.ico", "/icon_chibi.png"):
+            rel = path.lstrip("/").replace("/", os.sep)
+            fp = os.path.normpath(os.path.join(BASE_DIR, rel))
+            if not fp.startswith(os.path.normpath(BASE_DIR)):
+                self.send_error(403)
+                return
+        else:
+            self.send_error(404)
+            return
+
+        if not os.path.isfile(fp):
+            self.send_error(404)
+            return
+
+        ctype, _ = mimetypes.guess_type(fp)
+        if fp.endswith(".html"):
+            ctype = "text/html; charset=utf-8"
+        elif not ctype:
+            ctype = "application/octet-stream"
+        with open(fp, "rb") as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        if fp.endswith((".jpg", ".jpeg", ".png", ".webp", ".ico")):
+            self.send_header("Cache-Control", "public, max-age=3600")
+        else:
+            self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        global LAST_HEARTBEAT
+        LAST_HEARTBEAT = time.time()
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        try:
+            body = self._read_json()
+        except Exception as e:
+            return self._send_json({"ok": False, "message": f"请求格式错误：{e}"}, 400)
+
+        if path == "/api/heartbeat":
+            return self._send_json({"ok": True})
+
+        if path == "/api/shutdown":
+            # Do not kill server immediately on beforeunload (e.g. F5 refresh);
+            # let the window-existence watchdog handle genuine window close cleanly.
+            return self._send_json({"ok": True})
+
+        if path == "/api/launch":
+            min_win = body.get("minimize_launcher", True)
+            ok, msg, game = launch_game_by_id(body.get("id", ""), minimize_launcher=bool(min_win))
+            return self._send_json({"ok": ok, "message": msg, "game": game})
+
+        if path == "/api/open_dir":
+            target_dir = body.get("path", "")
+            if not target_dir or not os.path.exists(target_dir):
+                return self._send_json({"ok": False, "message": "目标目录不存在"})
+            if os.path.isfile(target_dir):
+                target_dir = os.path.dirname(target_dir)
+            before = [h for h, _, _ in _enum_visible_windows()]
+            user32.AllowSetForegroundWindow(ASFW_ANY)
+            os.startfile(target_dir)
+            bring_new_window_to_front(None, before, timeout=3.0)
+            return self._send_json({"ok": True, "message": "已在资源管理器中打开"})
+
+        if path == "/api/update_game":
+            gid = body.get("id", "")
+            games = load_games()
+            idx = next((i for i, x in enumerate(games) if x["id"] == gid), None)
+            if idx is None:
+                return self._send_json({"ok": False, "message": "未找到游戏"}, 404)
+            allowed = ("title", "subtitle", "studio", "series", "platform", "cover", "hero",
+                       "launch_type", "launch_target", "launch_args", "workdir", "save_dir",
+                       "status", "favorite", "notes")
+            for k in allowed:
+                if k in body:
+                    games[idx][k] = body[k]
+            save_games(games)
+            return self._send_json({"ok": True, "game": enrich_game(games[idx])})
+
+        if path == "/api/add_game":
+            title = (body.get("title") or "").strip()
+            if not title:
+                return self._send_json({"ok": False, "message": "游戏名称不能为空"}, 400)
+            games = load_games()
+            gid = f"custom_{int(time.time())}"
+            cover = body.get("cover", "")
+            cover_url = (body.get("cover_url") or "").strip()
+            if cover_url and not cover:
+                try:
+                    cover = download_and_save_cover(cover_url, gid)
+                except Exception as e:
+                    return self._send_json({"ok": False, "message": f"封面下载失败：{e}"})
+
+            launch_type = body.get("launch_type", "exe")
+            launch_target = (body.get("launch_target") or "").strip()
+            workdir = (body.get("workdir") or "").strip()
+            if not workdir and launch_target and os.path.isfile(launch_target):
+                workdir = os.path.dirname(launch_target)
+            save_dir = (body.get("save_dir") or "").strip() or workdir
+
+            new_game = {
+                "id": gid,
+                "title": title,
+                "subtitle": (body.get("subtitle") or "").strip(),
+                "studio": (body.get("studio") or "未知开发商").strip(),
+                "series": (body.get("series") or "独立游戏").strip(),
+                "platform": (body.get("platform") or ("Steam" if launch_type == "steam" else "PC 独立")).strip(),
+                "cover": cover,
+                "hero": cover,
+                "launch_type": launch_type,
+                "launch_target": launch_target,
+                "launch_args": body.get("launch_args") or [],
+                "workdir": workdir,
+                "save_dir": save_dir,
+                "status": body.get("status") or "未玩",
+                "favorite": bool(body.get("favorite", False)),
+                "play_count": 0,
+                "last_played": "",
+                "notes": (body.get("notes") or "").strip(),
+            }
+            games.insert(0, new_game)
+            save_games(games)
+            return self._send_json({"ok": True, "message": f"已添加《{title}》", "game": enrich_game(new_game)})
+
+        if path == "/api/delete_game":
+            gid = body.get("id", "")
+            games = load_games()
+            new_games = [g for g in games if g["id"] != gid]
+            if len(new_games) == len(games):
+                return self._send_json({"ok": False, "message": "未找到游戏"}, 404)
+            save_games(new_games)
+            return self._send_json({"ok": True, "message": "已从启动器移除（游戏本体文件不会被删除）"})
+
+        if path == "/api/pick_file":
+            mode = body.get("mode", "file_exe")
+            init_dir = body.get("initial_dir", GALGAME_ROOT)
+            picked = pick_file_dialog(mode, init_dir)
+            if not picked:
+                return self._send_json({"ok": False, "cancelled": True, "path": ""})
+            if mode == "file_image":
+                ext = os.path.splitext(picked)[1].lower() or ".jpg"
+                gid = body.get("game_id") or "custom"
+                fname = f"{re.sub(r'[^a-zA-Z0-9_-]', '_', gid)}_{int(time.time())}{ext}"
+                out = os.path.join(COVERS_DIR, fname)
+                if Image:
+                    im = Image.open(picked).convert("RGB")
+                    w, h = im.size
+                    if w > 720:
+                        im = im.resize((720, int(h * 720 / w)), Image.Resampling.LANCZOS)
+                    out = os.path.splitext(out)[0] + ".jpg"
+                    fname = os.path.basename(out)
+                    im.save(out, "JPEG", quality=92, optimize=True)
+                else:
+                    shutil.copy2(picked, out)
+                rel = f"covers/{fname}"
+                if body.get("game_id"):
+                    games = load_games()
+                    for g in games:
+                        if g["id"] == body["game_id"]:
+                            g["cover"] = rel
+                            g["hero"] = rel
+                            save_games(games)
+                            break
+                return self._send_json({"ok": True, "path": rel})
+            return self._send_json({"ok": True, "path": picked})
+
+        if path == "/api/vndb_search":
+            q = (body.get("query") or "").strip()
+            if not q:
+                return self._send_json({"ok": False, "message": "请输入搜索关键词"})
+            if not requests:
+                return self._send_json({"ok": False, "message": "缺少 requests 模块"})
+            try:
+                r = requests.post(
+                    "https://api.vndb.org/kana/vn",
+                    json={
+                        "filters": ["search", "=", q],
+                        "fields": "id, title, alttitle, released, image.url, image.dims, developers.name",
+                        "results": 8,
+                    },
+                    headers={"User-Agent": "GalgameLauncher/1.0"},
+                    timeout=15,
+                )
+                r.raise_for_status()
+                items = []
+                for it in r.json().get("results", []):
+                    img = (it.get("image") or {}).get("url") or ""
+                    devs = [d.get("name", "") for d in (it.get("developers") or []) if d.get("name")]
+                    items.append({
+                        "vndb_id": it.get("id", ""),
+                        "title": it.get("title", ""),
+                        "alttitle": it.get("alttitle") or "",
+                        "released": it.get("released") or "",
+                        "studio": " / ".join(devs[:2]),
+                        "image_url": img,
+                    })
+                return self._send_json({"ok": True, "results": items})
+            except Exception as e:
+                return self._send_json({"ok": False, "message": f"VNDB 搜索失败：{e}"})
+
+        if path == "/api/download_cover":
+            url = (body.get("url") or "").strip()
+            gid = (body.get("game_id") or "custom").strip()
+            if not url:
+                return self._send_json({"ok": False, "message": "封面链接为空"})
+            try:
+                rel = download_and_save_cover(url, gid)
+                if body.get("game_id"):
+                    games = load_games()
+                    for g in games:
+                        if g["id"] == gid:
+                            g["cover"] = rel
+                            g["hero"] = rel
+                            save_games(games)
+                            break
+                return self._send_json({"ok": True, "path": rel})
+            except Exception as e:
+                return self._send_json({"ok": False, "message": f"下载失败：{e}"})
+
+        return self._send_json({"ok": False, "message": "未知接口"}, 404)
+
+
+def _launcher_window_exists():
+    """Return True if any launcher window (normal, maximized, or minimized) still exists."""
+    found = [False]
+    EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+
+    def cb(hwnd, lparam):
+        if user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length > 0:
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                if "Galgame 启动器" in buf.value:
+                    found[0] = True
+                    return False
+        return True
+
+    try:
+        user32.EnumWindows(EnumWindowsProc(cb), 0)
+    except Exception:
+        return True
+    return found[0]
+
+
+def start_server(port=DEFAULT_PORT, auto_exit=False):
+    global AUTO_EXIT_ON_IDLE, SERVER_REF, LAST_HEARTBEAT
+    AUTO_EXIT_ON_IDLE = auto_exit
+    LAST_HEARTBEAT = time.time()
+    server = ThreadingHTTPServer(("127.0.0.1", port), LauncherHandler)
+    SERVER_REF = server
+
+    if auto_exit:
+        def watchdog():
+            # Give browser time to open its window
+            time.sleep(15)
+            missing_streak = 0
+            while True:
+                has_win = _launcher_window_exists()
+                recent_hb = (time.time() - LAST_HEARTBEAT) < 10
+                if has_win or recent_hb:
+                    missing_streak = 0
+                else:
+                    missing_streak += 1
+                    # Only shut down after window is genuinely closed for ~9s straight
+                    if missing_streak >= 3:
+                        server.shutdown()
+                        break
+                time.sleep(3)
+        threading.Thread(target=watchdog, daemon=True).start()
+
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_PORT
+    auto_exit = "--auto-exit" in sys.argv
+    start_server(port=port, auto_exit=auto_exit)
