@@ -73,20 +73,23 @@ def speaker_header(game, value):
     return f"【{prefix}{name}】", tokens, value[header.end():]
 
 
-def targets(games):
+def targets(games, profiles=None):
+    """Route by absolute executable path. A shared path cannot identify a game."""
+    registry = PROFILES if profiles is None else profiles
     result = {}
     for game in games:
         gid = game["id"]
-        if gid not in PROFILES:
+        if gid not in registry:
             continue
         folder = Path(game.get("workdir") or "")
-        files = {folder / name for name in PROFILES[gid][1].split("|") if name}
-        if not gid.startswith("steam_"):
+        files = {folder / name for name in registry[gid][1].split("|") if name}
+        if profiles is None or gid=="amagami_psp":
             files.add(Path(game.get("launch_target") or ""))
         for file in files:
             if file.is_absolute() and file.suffix.lower() == ".exe":
-                result[file] = gid
-    return result
+                if result.setdefault(file,gid)!=gid:
+                    result[file]=None
+    return {path:gid for path,gid in result.items() if gid}
 
 
 def remember(word, reading, meaning, sentence, game, db=HERE/"vocabulary.sqlite3"):

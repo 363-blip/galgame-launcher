@@ -7,6 +7,7 @@ import json
 import re
 import time
 import pairs
+import study_config
 from readings import Readings, explain
 from datetime import datetime
 import sqlite3
@@ -20,7 +21,16 @@ u.IsWindowVisible.argtypes=[w.HWND]
 
 HERE=Path(__file__).resolve().parent
 games=json.loads((HERE/"games.json").read_text("utf-8-sig"))
-TARGETS=targets(games)
+CONFIG_ERROR=False
+try:
+    CONFIGS=study_config.get(games)
+    PROFILES=study_config.profiles(games,CONFIGS)
+    TARGETS=targets(games,PROFILES)
+except (OSError,ValueError,TypeError,RecursionError):
+    # Malformed settings never activate a listener or disable the original OCR.
+    CONFIG_ERROR=True
+    CONFIGS={}
+    TARGETS=targets(games)
 dictionary=Readings(games)
 last_game=None
 last_source=None
@@ -675,6 +685,8 @@ def main():
     view_ready=True
     notice=label("只读取游戏窗口。关闭助手即释放快捷键。",9,DIM)
     result.config(text="可手动输入日语。仅点「有道日汉」时联网查询该词。")
+    if CONFIG_ERROR:
+        notice.config(text="学习配置不可用，仅保留默认 OCR。")
     root.after(100,lambda:threading.Thread(target=hotkey,daemon=True).start())
     root.mainloop()
 

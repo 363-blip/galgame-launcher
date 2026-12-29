@@ -173,3 +173,22 @@ class ImportTests(Temporary):
         data='id,ja,zh\n1,今日は晴れです,今天是晴天\n1,明日は雪です,明天下雪了\n2,雨が降る,下雨了'
         r=self.run_files([dict(name='test.csv',content=data)])
         self.assertEqual((r['inserted'],r['conflicts'],r['unmatched_ja']),(1,1,2))
+
+
+
+class RoutingTests(Temporary):
+    def test_new_game_mode_and_exe_override(self):
+        config.update(GAMES,'custom',dict(processes=['child.exe'],mode='native',jp_key='J',zh_key='C'))
+        profiles=config.profiles(GAMES,config.get(GAMES))
+        paths=learning.targets(GAMES,profiles)
+        self.assertEqual(paths[Path('C:/Example/child.exe')],'custom')
+        self.assertNotIn(Path('C:/Example/start.exe'),paths)
+        self.assertIn('日文 J',profiles['custom'][2])
+        config.update(GAMES,'custom',dict(mode='off'))
+        self.assertNotIn('custom',config.profiles(GAMES,config.get(GAMES)))
+
+    def test_ambiguous_executable(self):
+        games=[NEW,dict(NEW,id='other')]
+        for g in games:
+            config.update(games,g['id'],dict(source='clipboard'))
+        self.assertFalse(learning.targets(games,config.profiles(games,config.get(games))))

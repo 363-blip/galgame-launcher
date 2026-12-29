@@ -630,6 +630,17 @@ class LauncherHandler(BaseHTTPRequestHandler):
 
         if path == "/api/games":
             games = [enrich_game(g) for g in load_games()]
+            # Keep optional study overrides off the normal game launch path.
+            try:
+                import study_config
+                profiles=study_config.profiles(games,study_config.get(games))
+                for game in games:
+                    if game["id"] in profiles:
+                        game["study_hint"]=profiles[game["id"]][2]
+                    else:
+                        game.pop("study_hint",None)
+            except (ImportError,OSError,ValueError,TypeError,RecursionError):
+                pass
             return self._send_json({"ok": True, "games": games})
 
         if path == "/api/scan_new":
