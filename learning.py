@@ -117,3 +117,81 @@ def vocabulary(db=HERE/"vocabulary.sqlite3"):
         return con.execute("SELECT * FROM words ORDER BY rowid DESC").fetchall()
     finally:
         con.close()
+
+
+
+# Clipboard is an untrusted external text source. These filters deliberately do
+# not rewrite dialogue, collapse repeated syllables, or attempt translation.
+_CLIP_NOISE = re.compile(
+    r'(?i)^(?:https?://|file://|[a-z]:[\\/]|\\\\|'
+    r'(?:save|load|auto|skip|backlog|menu|config|保存|读取|设置|菜单|自动|快进|'
+    r'セーブ|ロード|スキップ|バックログ|オート)(?:\s+\d+)?$|'
+    r'(?:textractor|lunatranslator|debug|error|warning|hook)(?:\s|:)|'
+    r'(?:voice|scene|line)\s*=|[<{\[]/?(?:html|script|div)\b)')
+
+
+def clipboard_text(raw, lang):
+    if not isinstance(raw,str) or len(raw)>4096 or '\0' in raw or '\ufffd' in raw:
+        return ''
+    lines=[]
+    for value in raw.splitlines():
+        value=value.strip().lstrip('\ufeff')
+        if not value or _CLIP_NOISE.match(value):
+            continue
+        if not re.search(r'[ぁ-んァ-ヶ一-龯々]',value):
+            continue
+        if lang=='zh' and not re.search('[一-龯]',value):
+            continue
+        if not lines or lines[-1]!=value:
+            lines.append(value)
+    text='\n'.join(lines)
+    return text if len(text)<=1000 and len(lines)<=12 else ''
+
+
+class ClipboardChannel:
+    """Poll sequence metadata. Only read text for a stable eligible foreground."""
+    def __init__(self, configs, sequence, foreground, identify, read, emit, clock):
+        self.enabled={gid:c for gid,c in configs.items()
+                      if c.get('source')=='clipboard' and c.get('mode')!='off'}
+        self.sequence=sequence
+        self.foreground=foreground
+        self.identify=identify
+        self.read=read
+        self.emit=emit
+        self.clock=clock
+        self.reset()
+
+    def reset(self):
+        self.snapshot=self.pending=self.last=None
+
+    def tick(self, busy=False):
+        if not self.enabled:
+            return
+        hwnd=self.foreground()
+        seq=self.sequence()
+        previous=self.snapshot
+        self.snapshot=(hwnd,seq)
+        if not seq or not hwnd or previous is None or hwnd!=previous[0] or busy:
+            self.pending=self.last=None
+            return
+        if seq!=previous[1]:
+            self.pending=None
+            source=self.identify(hwnd)
+            cfg=self.enabled.get(source[0]) if source else None
+            if cfg and self.foreground()==hwnd:
+                self.pending=(source,cfg['clipboard_lang'],self.clock()+cfg['debounce_ms']/1000)
+            return
+        if not self.pending or self.clock()<self.pending[2]:
+            return
+        source,lang,_=self.pending
+        self.pending=None
+        if (self.identify(hwnd)!=source or self.foreground()!=hwnd or self.sequence()!=seq):
+            return
+        raw=self.read()
+        if (self.foreground()!=hwnd or self.sequence()!=seq or self.identify(hwnd)!=source):
+            return
+        value=clipboard_text(raw,lang)
+        if not value or self.last==(source,lang,value):
+            return
+        self.emit(source,lang,value)
+        self.last=(source,lang,value)

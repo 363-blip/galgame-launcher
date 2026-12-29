@@ -192,3 +192,105 @@ class RoutingTests(Temporary):
         for g in games:
             config.update(games,g['id'],dict(source='clipboard'))
         self.assertFalse(learning.targets(games,config.profiles(games,config.get(games))))
+
+
+
+class ClipboardTests(Temporary):
+    def setUp(self):
+        super().setUp()
+        self.cfg={'custom':dict(mode='pairs',source='clipboard',clipboard_lang='ja',debounce_ms=250)}
+        self.clock=0.0
+        self.seq=1
+        self.hwnd=42
+        self.source=('custom',333,42)
+        self.read=Mock(return_value='今日は雪です')
+        self.emit=Mock()
+        self.ch=learning.ClipboardChannel(self.cfg,lambda:self.seq,lambda:self.hwnd,
+                lambda h:self.source,self.read,self.emit,lambda:self.clock)
+        self.ch.tick()
+
+    def step(self,new=False,dt=.3,busy=False):
+        self.clock+=dt
+        if new:
+            self.seq+=1
+        self.ch.tick(busy)
+
+    def test_default_off_and_old_text(self):
+        self.step()
+        self.read.assert_not_called()
+        blocked=Mock(side_effect=AssertionError('disabled'))
+        for cfg in ({},{'x':dict(source='ocr')},{'x':dict(mode='off',source='clipboard')}):
+            learning.ClipboardChannel(cfg,*([blocked]*6)).tick()
+
+    def test_debounce_and_dedup(self):
+        self.step(True)
+        self.step(True,.1)
+        self.step(dt=.15)
+        self.read.assert_not_called()
+        self.step()
+        self.emit.assert_called_once_with(self.source,'ja','今日は雪です')
+        self.step(True)
+        self.step()
+        self.emit.assert_called_once()
+
+    def test_background_and_source_change(self):
+        self.step(True)
+        self.hwnd=55
+        self.step()
+        self.source=None
+        self.step(True)
+        self.step()
+        self.hwnd=42
+        self.source=('custom',334,42)
+        self.step()
+        self.step()
+        self.step(True)
+        self.source=('custom',335,42)
+        self.step()
+        self.read.assert_not_called()
+        self.step(True)
+        self.step(busy=True)
+        self.step()
+        self.read.assert_not_called()
+
+    def test_race_during_read(self):
+        def change():
+            self.seq+=1
+            return '今日は雪です'
+        self.read.side_effect=change
+        self.step(True)
+        self.step()
+        self.emit.assert_not_called()
+
+    def test_noise(self):
+        for sample in ['1234','---','セーブ','https://example.org/日本','C:\\遊戯\\game.exe',
+                       'debug: これはログ','あ'*4097,'\ufffd文字','']:
+            self.assertEqual(learning.clipboard_text(sample,'ja'),'')
+        self.assertEqual(learning.clipboard_text('MENU\n今日も\n今日も\n晴れです','ja'),'今日も\n晴れです')
+
+    def test_pipeline_both_languages(self):
+        import runpy
+        import pairs
+        import importer
+        env=runpy.run_path(str(ROOT/'study.pyw'))['display'].__globals__
+        fake={k:Mock() for k in 'jp cn translation status text tokens result entry heading hint root button notice'.split()}
+        fake['tokens'].winfo_children.return_value=[]
+        fake['PROFILES']={'custom':('Example','game.exe','test')}
+        fake['TARGETS']={}
+        db=self.folder/'library.sqlite3'
+        importer.import_files('custom',[dict(name='ja.txt',lang='ja',content='vo_01 今日は図書館へ行く'),
+                                        dict(name='zh.txt',lang='zh',content='vo_01 今天去图书馆')],db=db)
+        lookup=pairs.lookup
+        self.ch.emit=env['receive_clipboard']
+        with patch.dict(env,fake),patch.object(pairs,'lookup',lambda *args:lookup(*args,db)),patch('subprocess.run') as proc:
+            for lang,txt in [('ja','今日は図書館へ行く'),('zh','今天去图书馆')]:
+                self.cfg['custom']['clipboard_lang']=lang
+                self.read.return_value=txt
+                self.step(True)
+                self.step()
+                self.assertEqual(env['pair_source'],(self.source,'今日は図書館へ行く','今天去图书馆'))
+                self.assertIn('图书馆',env['cn_words'].values())
+                self.assertTrue(env['dictionary_entry']('図書館'))
+                self.assertIn('剪贴板',fake['notice'].config.call_args.kwargs['text'])
+            proc.assert_not_called()
+            fake['root'].lift.assert_not_called()

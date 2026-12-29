@@ -2,7 +2,7 @@
 import ctypes as c
 from ctypes import wintypes as w
 from pathlib import Path
-from learning import PROFILES, SENREN, SPEAKERS, targets, remember, speaker_header, vocabulary
+from learning import ClipboardChannel, PROFILES, SENREN, SPEAKERS, targets, remember, speaker_header, vocabulary
 import json
 import re
 import time
@@ -21,6 +21,15 @@ u.IsWindowVisible.argtypes=[w.HWND]
 
 HERE=Path(__file__).resolve().parent
 games=json.loads((HERE/"games.json").read_text("utf-8-sig"))
+def config_stamp():
+    try:
+        info=study_config.CONFIG.stat()
+        return info.st_mtime_ns,info.st_size,info.st_ino
+    except OSError:
+        return None
+
+
+CONFIG_STAMP=config_stamp()
 CONFIG_ERROR=False
 try:
     CONFIGS=study_config.get(games)
@@ -118,25 +127,14 @@ def game_window():
     return max(candidates)[2:]
 
 
-def recognize(lang="ja",wide=False):
-    h,height,game,pid=game_window()
-    if pid_for(h)!=pid or TARGETS.get(path_for(pid))!=game:
-        raise ValueError("游戏窗口已改变，请再试一次。")
-    area="wide" if wide else ("default" if game==SENREN else "standard")
-    proc=subprocess.run([str(HERE/"Dialogue.exe"),str(h),str(height),lang,area],
-                        capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW,timeout=7)
-    if proc.returncode:
-        raise ValueError("无法读取游戏窗口。请等画面稳定后再试。")
-    out=proc.stdout.decode("utf8").strip()
-    problems={"BLANK":"游戏渲染画面是空白的。请还原窗口并等画面出现。",
-              "NO_ENGINE":"Windows 缺少对应语言的 OCR 组件。",
-              "NO_TEXT":"对白区没有读到文字。请等文字显示完整，或试试扩大范围。"}
-    if out in problems:
-        raise ValueError(problems[out])
+def dialogue_lines(game,lang,out,ocr=False):
     lines=[]
     for line in out.splitlines():
-        value,*parts=line.split("\t")
-        speaker=speaker_header(game,value) if not lines else None
+        if ocr:
+            value,*parts=line.split("\t")
+        else:
+            value,parts=line,[]
+        speaker=speaker_header(game,value) if ocr and not lines else None
         if speaker:
             header,names,value=speaker
             lines.append(dict(text=header,tokens=names if lang=="ja" else []))
@@ -155,6 +153,25 @@ def recognize(lang="ja",wide=False):
             if word and not any(word in longer for longer in labels):
                 labels.append(word)
         lines.append(dict(text=value,tokens=labels))
+    return lines
+
+
+def recognize(lang="ja",wide=False):
+    h,height,game,pid=game_window()
+    if pid_for(h)!=pid or TARGETS.get(path_for(pid))!=game:
+        raise ValueError("游戏窗口已改变，请再试一次。")
+    area="wide" if wide else ("default" if game==SENREN else "standard")
+    proc=subprocess.run([str(HERE/"Dialogue.exe"),str(h),str(height),lang,area],
+                        capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW,timeout=7)
+    if proc.returncode:
+        raise ValueError("无法读取游戏窗口。请等画面稳定后再试。")
+    out=proc.stdout.decode("utf8").strip()
+    problems={"BLANK":"游戏渲染画面是空白的。请还原窗口并等画面出现。",
+              "NO_ENGINE":"Windows 缺少对应语言的 OCR 组件。",
+              "NO_TEXT":"对白区没有读到文字。请等文字显示完整，或试试扩大范围。"}
+    if out in problems:
+        raise ValueError(problems[out])
+    lines=dialogue_lines(game,lang,out,ocr=True)
     if not lines:
         raise ValueError("没读到对白，请等待文字显示完整再试。")
     if pid_for(h)!=pid or TARGETS.get(path_for(pid))!=game:
@@ -628,6 +645,48 @@ def selected(event):
         lookup(text.get("sel.first","sel.last"))
 
 
+def identify_foreground(hwnd):
+    if not hwnd or not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd):
+        return None
+    pid=pid_for(hwnd)
+    gid=TARGETS.get(path_for(pid)) if pid else None
+    if gid and gid!="amagami_psp":
+        return gid,pid,hwnd
+    return None
+
+
+def receive_clipboard(source,lang,raw):
+    lines=dialogue_lines(source[0],lang,raw)
+    if lines:
+        display(source,lang,lines)
+        notice.config(text="剪贴板 · "+PROFILES[source[0]][0]+" · 仅显示最近收到的文本")
+
+
+def start_clipboard():
+    if not any(c['source']=='clipboard' and c['mode']!='off' for c in CONFIGS.values()):
+        return
+    u.GetClipboardSequenceNumber.restype=w.DWORD
+    def read_text():
+        if u.IsClipboardFormatAvailable(13):
+            return root.clipboard_get()
+        return ''
+    channel=ClipboardChannel(CONFIGS,u.GetClipboardSequenceNumber,u.GetForegroundWindow,
+                             identify_foreground,read_text,receive_clipboard,time.monotonic)
+    notice.config(text="剪贴板已启用 · 仅接收目标游戏前台时的新文本。")
+    def poll():
+        try:
+            if CONFIG_STAMP is None or config_stamp()!=CONFIG_STAMP:
+                channel.reset()
+                notice.config(text="配置已更改，监听已停止。请重新打开学习助手。")
+                return
+            channel.tick(busy.is_set())
+        except (tk.TclError,OSError,ValueError,RuntimeError):
+            channel.reset()
+            notice.config(text="未能接收剪贴板，请重新复制对白。")
+        root.after(120,poll)
+    poll()
+
+
 def main():
     global view_ready
     global root,status,entry,text,result,tokens,heading,hint,expanded,translation,jp,notice,cn
@@ -688,6 +747,7 @@ def main():
     if CONFIG_ERROR:
         notice.config(text="学习配置不可用，仅保留默认 OCR。")
     root.after(100,lambda:threading.Thread(target=hotkey,daemon=True).start())
+    start_clipboard()
     root.mainloop()
 
 
