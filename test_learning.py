@@ -19,7 +19,7 @@ class LearningTests(unittest.TestCase):
     def test_directory_mapping(self):
         mapping=targets(self.games)
         self.assertEqual(set(mapping.values()),set(PROFILES))
-        self.assertEqual(len(PROFILES),12)
+        self.assertEqual(len(PROFILES),14)
         self.assertNotIn(Path('C:/other/SenrenBanka.exe'),mapping)
         self.assertEqual(sum(g==SENREN for g in mapping.values()),1)
 

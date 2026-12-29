@@ -7,7 +7,7 @@ from datetime import datetime
 HERE = Path(__file__).resolve().parent
 SENREN = "steam_1144400"
 NATIVE = "原生中日文 · 同句切换键待验证。请用游戏的语言设置切换。"
-PATCH = "汉化启动器与原版程序分开。只读当前画面，未验证同句切换。"
+PATCH = "原版与汉化入口分开。读中文后可匹配本地对照，未确认原版能显示日文。"
 # A profile names real game processes only. Never fall back to the desktop.
 PROFILES = {
     SENREN: ("千恋＊万花", "SenrenBanka.exe", "同一句按 J 看日文、C 看中文。按键前先切回游戏。"),
@@ -18,9 +18,11 @@ PROFILES = {
     "amakano_1_plus": ("甜蜜女友 1+", "amakanoPlus.exe", PATCH),
     "amakano_ss": ("甜蜜女友 SS", "amakano2s.exe", PATCH),
     "amakano_ss_plus": ("甜蜜女友 SS+", "amakano2SPlus.exe", PATCH),
-    "amakano_2": ("甜蜜女友 2", "", "汉化补丁版 · 只读当前画面，尚未确认独立日文入口。"),
-    "amakano_2_plus": ("甜蜜女友 2+", "cs2.exe|cs2_Crack.exe", "汉化补丁版 · 只读当前画面，未验证原文切换。"),
-    "summer_pockets_rb": ("Summer Pockets RB", "SiglusEngine.exe", "当前为 Scene.chs 汉化版。只读当前画面，未确认配套日文。"),
+    "amakano_2": ("甜蜜女友 2", "cs2.exe", "当前缺独立日文程序，支持中文查词和本地对照。"),
+    "amakano_2_plus": ("甜蜜女友 2+", "cs2.exe|cs2_Crack.exe", "支持两种程序的画面识别和本地对照，日文显示待验证。"),
+    "steam_1230140": ("ATRI -My Dear Moments-", "ATRI-MyDearMoments-.exe", "用游戏语言设置切换，支持本地对照。快捷键待实测。"),
+    "steam_1388880": ("心跳文学部 Plus!", "Doki Doki Literature Club Plus.exe", "读取当前语言对白，支持本地对照。游戏内切换待实测。"),
+    "summer_pockets_rb": ("Summer Pockets RB", "SiglusEngine.exe", "当前为 Scene.chs 汉化版。支持画面查词与本地对照。未确认配套日文。"),
     "amagami_psp": ("圣诞之吻 PSP", "PPSSPPWindows.exe", "只读 ULJS00339 运行画面。当前镜像是否保留日文尚未确认。"),
 }
 

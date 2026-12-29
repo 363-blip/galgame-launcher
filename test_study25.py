@@ -85,3 +85,17 @@ class Study25(unittest.TestCase):
                     server.spawn_foreground.assert_called_once_with(
                         [game['launch_target']]+list(game.get('launch_args') or []),cwd=game['workdir'])
                     steam.assert_not_called()
+
+
+    def test_real_window_paths(self):
+        allowed=learning.targets(GAMES)
+        self.assertEqual(set(allowed.values()),set(IDS))
+        for game in GAMES:
+            with self.subTest(game=game['id']):
+                matches=[p for p,g in allowed.items() if g==game['id'] and p.is_file()]
+                self.assertTrue(matches)
+                self.assertTrue(all(p.parent==Path(game['workdir']) for p in matches))
+                if game['launch_type']=='exe':
+                    self.assertIn(Path(game['launch_target']),matches)
+                for p in matches:
+                    self.assertNotIn(self.db.parent/p.name,allowed)
