@@ -1,5 +1,6 @@
 import snapshots
 import scaling
+import original_jp
 # Study is optional. A damaged helper must never prevent a game launch.
 try:
     from learning import PROFILES
@@ -53,11 +54,35 @@ ACTIVE = set()
 COOLDOWN = {}
 
 
-def track_session(proc, gid, auto):
+def wait_for_japanese_game(exe):
+    # LEProc can exit before the game creates its first window.
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        for hwnd, pid, _ in _enum_visible_windows():
+            if scaling.path_for(pid) != exe:
+                continue
+            handle = scaling.k.OpenProcess(0x100000, False, pid)
+            if handle:
+                try:
+                    if scaling.path_for(pid) != exe:
+                        continue
+                    _force_foreground_hwnd(hwnd)
+                    return scaling.k.WaitForSingleObject(handle, 0xffffffff) == 0
+                finally:
+                    scaling.k.CloseHandle(handle)
+        time.sleep(.3)
+    return False
+
+
+def track_session(proc, gid, auto, jp=None):
     start = time.monotonic()
-    proc.wait()
-    seconds = int(time.monotonic() - start)
     try:
+        if jp:
+            if not wait_for_japanese_game(jp):
+                return
+        else:
+            proc.wait()
+        seconds = int(time.monotonic() - start)
         with DATA_LOCK:
             games = load_games()
             game = next((g for g in games if g["id"] == gid), None)
@@ -66,7 +91,11 @@ def track_session(proc, gid, auto):
                 save_games(games)
         if auto and game:
             try:
-                snapshots.snapshot(game, True)
+                source = game
+                if jp:
+                    source = dict(game, id=gid + "_ja", workdir=str(jp.parent),
+                                  save_dir=str(jp.parent / "save"))
+                snapshots.snapshot(source, True)
                 result = "已自动备份"
             except Exception as exc:
                 result = "未自动备份：" + str(exc)
@@ -351,6 +380,7 @@ def enrich_game(game):
     g["save_exists"] = bool(g.get("save_dir")) and os.path.isdir(g["save_dir"])
     g["workdir_exists"] = bool(workdir) and os.path.isdir(workdir)
     g["running"] = g["id"] in ACTIVE
+    g["japanese_launch"] = original_jp.status(g)
     try:
         snapshots.paths(g)
         g["can_backup"] = True
@@ -365,14 +395,16 @@ def enrich_game(game):
     return g
 
 
-def launch_game_by_id(game_id, minimize_launcher=True, auto=False):
+def launch_game_by_id(game_id, minimize_launcher=True, auto=False, variant="default"):
     with DATA_LOCK:
+        if variant not in ("default", "ja"):
+            return False, "无效启动版本", None
         if game_id in ACTIVE or time.monotonic() < COOLDOWN.get(game_id, 0):
             return False, "游戏已运行或正在启动", None
-        return _launch(game_id, minimize_launcher, auto)
+        return _launch(game_id, minimize_launcher, auto, variant)
 
 
-def _launch(game_id, minimize_launcher, auto):
+def _launch(game_id, minimize_launcher, auto, variant="default"):
     games = load_games()
     idx = next((i for i, x in enumerate(games) if x["id"] == game_id), None)
     if idx is None:
@@ -384,12 +416,24 @@ def _launch(game_id, minimize_launcher, auto):
     target = g.get("launch_target", "")
     args = g.get("launch_args") or []
 
+    jp = None
+    if variant == "ja":
+        try:
+            jp = original_jp.check(g, full=True)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            return False, f"日文入口不可用：{exc}", None
+
     before_hwnds = [h for h, _, _ in _enum_visible_windows()]
     user32.AllowSetForegroundWindow(ASFW_ANY)
 
     try:
         spawned_pid = None
-        if ltype == "steam":
+        if jp:
+            if minimize_launcher:
+                minimize_launcher_window()
+            proc = spawn_foreground([str(original_jp.LE), "-run", str(jp)], cwd=str(jp.parent))
+            msg = f"已向 Locale Emulator 提交《{g['title']}》日文启动请求"
+        elif ltype == "steam":
             if minimize_launcher:
                 minimize_launcher_window()
             os.startfile(f"steam://rungameid/{target}")
@@ -435,14 +479,19 @@ def _launch(game_id, minimize_launcher, auto):
         COOLDOWN[game_id] = time.monotonic() + 5
         if ltype != "steam":
             ACTIVE.add(game_id)
-            threading.Thread(target=track_session, args=(proc, game_id, auto and enrich_game(g)["can_backup"]), daemon=False).start()
+            backup = auto and (jp is not None or enrich_game(g)["can_backup"])
+            threading.Thread(target=track_session, args=(proc, game_id, backup, jp), daemon=False).start()
         g["play_count"] = int(g.get("play_count", 0)) + 1
         g["last_played"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         if g.get("status") == "未玩":
             g["status"] = "在玩"
         games[idx] = g
         save_games(games)
-        return True, msg, enrich_game(g)
+        result = enrich_game(g)
+        result["launched_variant"] = variant
+        if jp:
+            result["resolved_target"] = str(jp)
+        return True, msg, result
     except Exception as e:
         return False, f"启动失败：{e}", None
 
@@ -766,11 +815,16 @@ class LauncherHandler(BaseHTTPRequestHandler):
 
         if path == "/api/launch":
             min_win = body.get("minimize_launcher", True)
-            ok, msg, game = launch_game_by_id(body.get("id", ""), minimize_launcher=bool(min_win), auto=bool(body.get("auto_backup")))
+            ok, msg, game = launch_game_by_id(
+                body.get("id", ""), minimize_launcher=bool(min_win),
+                auto=bool(body.get("auto_backup")), variant=body.get("variant", "default"))
             if ok and game:
                 preset = body.get("scaling")
                 if isinstance(preset, str):
-                    msg += scaling.start(game, preset)
+                    scale_game = game
+                    if game.get("launched_variant") == "ja":
+                        scale_game = dict(game, workdir=os.path.dirname(game["resolved_target"]))
+                    msg += scaling.start(scale_game, preset)
             return self._send_json({"ok": ok, "message": msg, "game": game})
 
         if path == "/api/open_dir":

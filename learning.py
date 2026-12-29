@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 import sqlite3
+import original_jp
 from datetime import datetime
 
 HERE = Path(__file__).resolve().parent
@@ -14,7 +15,7 @@ PROFILES = {
     "steam_1277930": ("RIDDLE JOKER", "RiddleJoker.exe", NATIVE),
     "steam_1829980": ("星光咖啡馆与死神之蝶", "CafeStella.exe", NATIVE),
     "steam_2458530": ("魔女的夜宴 FHD", "SabbatOfTheWitch.exe", NATIVE),
-    "amakano_1": ("甜蜜女友 1 PE", "amakanoPE.exe", PATCH),
+    "amakano_1": ("甜蜜女友 1 PE", "amakanoPE.exe", "当前脚本为中文，仅支持本地对照。"),
     "amakano_1_plus": ("甜蜜女友 1+", "amakanoPlus.exe", PATCH),
     "amakano_ss": ("甜蜜女友 SS", "amakano2s.exe", PATCH),
     "amakano_ss_plus": ("甜蜜女友 SS+", "amakano2SPlus.exe", PATCH),
@@ -83,6 +84,10 @@ def targets(games, profiles=None):
             continue
         folder = Path(game.get("workdir") or "")
         files = {folder / name for name in registry[gid][1].split("|") if name}
+        if gid in original_jp.GAMES and folder == original_jp.source_dir(gid):
+            jp = original_jp.target(gid)
+            if jp.name.lower() in {p.name.lower() for p in files}:
+                files.add(jp)
         if profiles is None or gid=="amagami_psp":
             files.add(Path(game.get("launch_target") or ""))
         for file in files:

@@ -85,3 +85,14 @@ POST 请求上限 64 KiB，只接受 game_id 和非空 config。按字段合并�
 | 403 / 415 | Origin 或 Content-Type 不符，可能返回 HTML，先看状态再解码 |
 
 业务错误格式为 {"ok":false,"message":"错误说明"}。前端不要自动重试写入请求。测试入口为 python -B -m unittest discover -q。
+
+## 甜蜜女友双启动
+
+- `GET /api/games` 每个游戏增加 `japanese_launch`。禁用时返回 `{"ready":false,"reason":"…"}`。可用时附带 `exe` 文件名、独立 `save_dir`、`study_preset`。ready 表示静态条件满足，启动前还会核对清单、程序摘要、存档位置以及日区配置。
+- `POST /api/launch` 示例 `{"id":"amakano_ss","variant":"ja","scaling":"lite","auto_backup":true}`。省略 variant 或传 `default` 保留原启动流程。仅 `ja` 使用独立日文副本，不继承中文参数。未知版本、缺件、重复启动均返回 `{"ok":false,"message":"…","game":null}`，不回退中文。成功表示启动请求已提交，`game.launched_variant` 和 `game.resolved_target` 说明实际入口。原条目的 workdir、launch_target、save_dir 保持不变。
+- `scaling` 仍可用 lite、simple、quality。Magpie 仅跟踪独立目录。计时与自动备份等待日文 EXE 的窗口及进程退出，60 秒内没发现窗口则跳过。两版共用运行锁，日文快照单独保存在 `backups/saves/<id>_ja`，中文存档恢复接口不读取它。
+- 如用户选择剪贴板预设，向 `POST /api/study/config` 传 `{"game_id":"amakano_ss","config":{"mode":"pairs","jp_key":"J","zh_key":"C","source":"clipboard","clipboard_lang":"ja"}}`，再重启学习助手。此 config 即 study_preset。共用同一游戏学习配置，启动不会自动改写。自定义 processes 须包含日文 exe。J/C 为预设字段，pairs 模式下用 Alt+F6 切换已确认的本地对照，不向游戏发送语言键。需自行配置文本源输出到剪贴板，切回中文可改回 OCR 或 zh。
+
+### 本地准备与移除
+
+在 Launcher 目录执行 `python original_jp.py amakano_1_plus amakano_ss amakano_ss_plus amakano_2_plus`，仅对尚未准备的 ID 执行。工具将筛选的资源复制到 `E:\Galgame\Tools\OriginalJP\<id>`，不复制存档、汉化更新、翻译代理 DLL 或破解程序。仅检查 KIF 公开头。副本采用本地 save 目录和 [LE 独立配置](https://github.com/xupefei/Locale-Emulator/blob/master/LEProc/Program.cs)，由 LEProc.exe -run 调用。拒绝覆盖已有副本。要停用时关闭游戏后将副本连同 save 整体归档到别处。1 PE 缺原文脚本，2 缺独立 cs2.exe，不能以 BootMenu 或汉化程序替代。

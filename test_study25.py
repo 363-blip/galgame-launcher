@@ -94,7 +94,10 @@ class Study25(unittest.TestCase):
             with self.subTest(game=game['id']):
                 matches=[p for p,g in allowed.items() if g==game['id'] and p.is_file()]
                 self.assertTrue(matches)
-                self.assertTrue(all(p.parent==Path(game['workdir']) for p in matches))
+                expected = {Path(game['workdir'])}
+                if game['id'] in server.original_jp.GAMES:
+                    expected.add(server.original_jp.target(game['id']).parent)
+                self.assertTrue(all(p.parent in expected for p in matches))
                 if game['launch_type']=='exe':
                     self.assertIn(Path(game['launch_target']),matches)
                 for p in matches:
