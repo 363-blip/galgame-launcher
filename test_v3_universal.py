@@ -144,7 +144,7 @@ class ImportTests(Temporary):
         data=[dict(name='a.json',content=json.dumps([{'zh':'今天下雪了'},['两个汉化版本的文本','今天放晴了']]))]
         r=self.run_files(data)
         self.assertEqual(r['matched'],0)
-        self.assertEqual(r['reasons'],{'invalid_language_or_text':1,'missing_text':1})
+        self.assertEqual(r['reasons'],{'invalid_language_or_text':1,'missing_ja_text':1})
         self.assertFalse(self.db.exists())
 
     def test_database_atomic_abort_and_ambiguous(self):
@@ -168,6 +168,22 @@ class ImportTests(Temporary):
             self.run_files([dict(name='scene.tsv',content='今日は晴れです\t今天天气晴朗\ninvalid')])
         self.assertFalse(self.db.exists())
 
+
+    def test_scene_filename_and_no_blind_zip(self):
+        files=[dict(lang='ja',name='act_02.ja.txt',content='空が青いです\n今日は晴れです'),
+               dict(lang='zh',name='act_02_zh-CN.txt',content='天空是蓝色的\n今天天晴了')]
+        self.assertEqual(self.run_files(files,True)['by_method'],{'scene_order':2})
+        files[1]['name']='act_03_zh.txt'
+        self.assertEqual(self.run_files(files,True)['matched'],0)
+        self.assertFalse(self.db.exists())
+
+    def test_duplicate_line_and_swapped_voice_block_order(self):
+        r=self.scripts('line=2 私は学生です\nline=2 青い空です','line=2 我是学生','school')
+        self.assertEqual(r['reasons'],{'duplicate_scene_line':1})
+        r=self.scripts('vo_a おはよう\n今日は晴れです\nvo_b また明日',
+                       'vo_b 明天见\n今天天晴了\nvo_a 早上好','s')
+        self.assertEqual(r['matched'],2)
+        self.assertEqual(r['reasons'],{'misaligned_scene':1})
 
     def test_duplicate_id_in_table(self):
         data='id,ja,zh\n1,今日は晴れです,今天是晴天\n1,明日は雪です,明天下雪了\n2,雨が降る,下雨了'

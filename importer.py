@@ -41,6 +41,14 @@ class Line:
     error: str = ''
 
 
+def file_scene(filename,lang):
+    """Infer only an explicit language suffix, never just 'ja.txt'/'zh.txt'."""
+    stem=norm(PurePath(filename).stem)
+    suffix=r'(?:ja|jp|ja[-_]jp|jpn)' if lang=='ja' else r'(?:zh|zh[-_](?:cn|hans)|chs|cn)'
+    match=re.fullmatch(r'(.+?)[_.-]'+suffix,stem)
+    return match[1] if match else ''
+
+
 def script(content, initial=''):
     scene=norm(initial)
     sequence=Counter()
@@ -64,6 +72,8 @@ def script(content, initial=''):
             elif bracket:=BRACKET.match(line):
                 value=bracket[1].strip()
                 k='voice' if VOICE.fullmatch(value) else 'line' if value.isdecimal() else 'scene'
+                if k=='scene' and line[bracket.end():].strip() and not line[bracket.end():].startswith('['):
+                    break  # a possible speaker name, never infer a scene from it
                 line=line[bracket.end():]
             elif m:=NUMBER.match(line):
                 k,value,line='line',m[1],m[2]
@@ -89,7 +99,7 @@ def script(content, initial=''):
                 error='bad_line'
         name=norm(meta.get('voice','')).replace('\\','/').rsplit('/',1)[-1]
         v=re.sub(r'\.(ogg|wav)$','',name)
-        if ('voice' in meta and not v) or re.match(r'(?i)^(voice(_id)?|line|scene)\s*[:=]',line):
+        if ('voice' in meta and v in ('','-','null','none')) or re.match(r'(?i)^(voice(_id)?|line|scene)\s*[:=]',line):
             error='bad_anchor'
         sequence[scene]+=1
         yield Line(row,line,v,scene,num,sequence[scene],error)
@@ -167,7 +177,7 @@ class Report:
 
     def pair(self,a,b,method):
         if not a.text or not b.text:
-            self.skip('missing_text',a,b)
+            self.skip('missing_ja_text' if not a.text else 'missing_zh_text',a,b)
             return
         try:
             pairs.validate(a.text,b.text)
@@ -270,7 +280,7 @@ def import_files(game,files,preview=False,db=None):
             lang=f.get('lang')
             if lang not in ('ja','zh') or lang in scripts:
                 raise ValueError('请分别标记 ja 和 zh 脚本')
-            scripts[lang]=list(script(text,column(f.get('scene',''))))
+            scripts[lang]=list(script(text,column(f.get('scene','')) or file_scene(name,lang)))
             if len(scripts[lang])>LIMIT:
                 raise ValueError('脚本行数超限')
         else:
