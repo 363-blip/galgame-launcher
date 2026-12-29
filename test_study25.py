@@ -99,3 +99,53 @@ class Study25(unittest.TestCase):
                     self.assertIn(Path(game['launch_target']),matches)
                 for p in matches:
                     self.assertNotIn(self.db.parent/p.name,allowed)
+
+
+    def test_panel_for_all_profiles(self):
+        import runpy
+        env=runpy.run_path(str(ROOT/'study.pyw'))['display'].__globals__
+        fake={k:Mock() for k in 'jp cn translation status text tokens result entry heading hint root button'.split()}
+        fake['tokens'].winfo_children.return_value=[]
+        fake['text'].get.return_value=SAMPLE[0]
+        fake['cn'].get.return_value=SAMPLE[1]
+        find=pairs.lookup
+        with patch.dict(env,fake),patch.object(pairs,'lookup',lambda *args:find(*args,self.db)):
+            for gid in IDS:
+                source=(gid,100,88)
+                pairs.save(gid,[SAMPLE],self.db)
+                for lang,raw in zip(('ja','zh'),SAMPLE):
+                    env['display'](source,lang,[dict(text='【名字】'+raw,tokens=[])])
+                    self.assertEqual(env['pair_source'],(source,*SAMPLE))
+                    for mode in [1,2,0]:
+                        env['switch_view']()
+                        self.assertEqual(env['view_mode'],mode)
+                env['failed']('超时','ja')
+                self.assertIsNone(env['pair_source'])
+                self.assertIsNone(env['current_read'])
+                env['switch_view']()
+                self.assertEqual(env['view_mode'],0)
+            fake['root'].lift.assert_not_called()
+
+    def test_manual_pair_is_only_a_draft(self):
+        import runpy
+        env=runpy.run_path(str(ROOT/'study.pyw'))['display'].__globals__
+        fake={k:Mock() for k in 'jp cn translation status text tokens result entry heading hint root button'.split()}
+        fake['tokens'].winfo_children.return_value=[]
+        fake['text'].get.return_value=''
+        source=(IDS[0],10,1)
+        line=lambda txt:[dict(text=txt,tokens=[])]
+        with patch.dict(env,fake),patch.object(pairs,'lookup',return_value=(None,'empty')):
+            env['display'](source,'zh',line(SAMPLE[1]))
+            self.assertIn('没有这句',fake['status'].config.call_args.kwargs['text'])
+            env['display'](source,'ja',line(SAMPLE[0]))
+            self.assertEqual(env['manual_candidate'][2],SAMPLE[1])
+            self.assertIsNone(env['pair_source'])
+            env['display']((IDS[0],11,1),'zh',line(SAMPLE[1]))
+            self.assertIsNone(env['manual_candidate'])
+            env['current_read']=(*env['current_read'][:3],-1000)
+            env['display']((IDS[0],11,1),'ja',line(SAMPLE[0]))
+            self.assertIsNone(env['manual_candidate'])
+            with patch.object(pairs,'lookup',side_effect=sqlite3.DatabaseError('corrupt')):
+                env['display'](source,'zh',line(SAMPLE[1]))
+                self.assertIn('仍可',fake['status'].config.call_args.kwargs['text'])
+                self.assertIsNone(env['pair_source'])
