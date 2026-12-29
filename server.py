@@ -52,6 +52,40 @@ os.makedirs(HEROES_DIR, exist_ok=True)
 DATA_LOCK = threading.RLock()
 ACTIVE = set()
 COOLDOWN = {}
+MEGULIT = original_jp.ROOT / "Tools/MeguLit/MeguLit.exe"
+megulit_process = None
+NATIVE_BILINGUAL = {"steam_1144400", "steam_1277930", "steam_1829980",
+                    "steam_2458530", "steam_1230140"}
+
+
+def native_bilingual(game):
+    override = game.get("native_bilingual")
+    if isinstance(override, bool):
+        return override
+    gid = game["id"]
+    if gid in NATIVE_BILINGUAL:
+        return True
+    if gid in original_jp.GAMES or gid in {"amakano_1", "summer_pockets_rb"}:
+        return False
+    return None
+
+
+def open_megulit():
+    global megulit_process
+    with DATA_LOCK:
+        if not MEGULIT.is_file():
+            return False, "未找到 MeguLit.exe"
+        try:
+            if megulit_process is not None and megulit_process.poll() is None:
+                return True, "MeguLit 已运行"
+            # Also recognise manually started copies by full executable path.
+            for pid in {pid for _, pid in scaling.windows()}:
+                if scaling.path_for(pid) == MEGULIT:
+                    return True, "MeguLit 已运行"
+            megulit_process = spawn_foreground([str(MEGULIT)], cwd=str(MEGULIT.parent))
+            return True, "已提交 MeguLit 启动请求"
+        except OSError as exc:
+            return False, f"MeguLit 启动失败：{exc}"
 
 
 def wait_for_japanese_game(exe):
@@ -381,6 +415,10 @@ def enrich_game(game):
     g["workdir_exists"] = bool(workdir) and os.path.isdir(workdir)
     g["running"] = g["id"] in ACTIVE
     g["japanese_launch"] = original_jp.status(g)
+    g["has_native_bilingual"] = native_bilingual(g)
+    g["needs_external_study_tool"] = (g["has_native_bilingual"] is False
+                                      and ltype != "ppsspp")
+    g["megulit_available"] = MEGULIT.is_file()
     try:
         snapshots.paths(g)
         g["can_backup"] = True
@@ -395,16 +433,19 @@ def enrich_game(game):
     return g
 
 
-def launch_game_by_id(game_id, minimize_launcher=True, auto=False, variant="default"):
+def launch_game_by_id(game_id, minimize_launcher=True, auto=False, variant="default",
+                      with_megulit=False):
     with DATA_LOCK:
         if variant not in ("default", "ja"):
             return False, "无效启动版本", None
+        if type(with_megulit) is not bool or (with_megulit and variant != "ja"):
+            return False, "with_megulit 须为布尔值，且只能在日文版启用", None
         if game_id in ACTIVE or time.monotonic() < COOLDOWN.get(game_id, 0):
             return False, "游戏已运行或正在启动", None
-        return _launch(game_id, minimize_launcher, auto, variant)
+        return _launch(game_id, minimize_launcher, auto, variant, with_megulit)
 
 
-def _launch(game_id, minimize_launcher, auto, variant="default"):
+def _launch(game_id, minimize_launcher, auto, variant="default", with_megulit=False):
     games = load_games()
     idx = next((i for i, x in enumerate(games) if x["id"] == game_id), None)
     if idx is None:
@@ -422,6 +463,12 @@ def _launch(game_id, minimize_launcher, auto, variant="default"):
             jp = original_jp.check(g, full=True)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             return False, f"日文入口不可用：{exc}", None
+        if with_megulit:
+            if native_bilingual(g) is not False:
+                return False, "当前游戏未标记为需要外部学习工具", None
+            opened, tool_message = open_megulit()
+            if not opened:
+                return False, tool_message, None
 
     before_hwnds = [h for h, _, _ in _enum_visible_windows()]
     user32.AllowSetForegroundWindow(ASFW_ANY)
@@ -433,6 +480,8 @@ def _launch(game_id, minimize_launcher, auto, variant="default"):
                 minimize_launcher_window()
             proc = spawn_foreground([str(original_jp.LE), "-run", str(jp)], cwd=str(jp.parent))
             msg = f"已向 Locale Emulator 提交《{g['title']}》日文启动请求"
+            if with_megulit:
+                msg += " · " + tool_message
         elif ltype == "steam":
             if minimize_launcher:
                 minimize_launcher_window()
@@ -677,6 +726,10 @@ class LauncherHandler(BaseHTTPRequestHandler):
         if path == "/api/ping":
             return self._send_json({"ok": True, "app": "GalgameLauncher"})
 
+        if path == "/api/tools":
+            return self._send_json({"ok": True, "megulit": {"available": MEGULIT.is_file()},
+                                    "locale_emulator": {"available": original_jp.le_ready()}})
+
         if path == "/api/games":
             games = [enrich_game(g) for g in load_games()]
             # Keep optional study overrides off the normal game launch path.
@@ -813,11 +866,18 @@ class LauncherHandler(BaseHTTPRequestHandler):
         if path == "/api/study":
             return self._send_json({"ok": True, "message": open_study()})
 
+        if path == "/api/tools/megulit":
+            if body != {}:
+                return self._send_json({"ok": False, "message": "仅接受空对象"}, 400)
+            ok, msg = open_megulit()
+            return self._send_json({"ok": ok, "message": msg})
+
         if path == "/api/launch":
             min_win = body.get("minimize_launcher", True)
             ok, msg, game = launch_game_by_id(
                 body.get("id", ""), minimize_launcher=bool(min_win),
-                auto=bool(body.get("auto_backup")), variant=body.get("variant", "default"))
+                auto=bool(body.get("auto_backup")), variant=body.get("variant", "default"),
+                with_megulit=body.get("with_megulit", False))
             if ok and game:
                 preset = body.get("scaling")
                 if isinstance(preset, str):
@@ -847,7 +907,9 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": False, "message": "未找到游戏"}, 404)
             allowed = ("title", "subtitle", "studio", "series", "platform", "cover", "hero",
                        "launch_type", "launch_target", "launch_args", "workdir", "save_dir",
-                       "status", "favorite", "notes", "routes")
+                       "status", "favorite", "notes", "routes", "native_bilingual")
+            if body.get("native_bilingual") is not None and type(body["native_bilingual"]) is not bool:
+                raise ValueError("native_bilingual 仅接受布尔值或 null")
             if gid in ACTIVE and any(k in body for k in ("save_dir", "workdir", "launch_target") if k in body and body[k] != games[idx].get(k)):
                 raise ValueError("请在游戏退出后修改启动和存档路径")
             if "cover" in body and "hero" not in body and games[idx].get("hero") in ("", None, games[idx].get("cover")):

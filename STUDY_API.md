@@ -96,3 +96,15 @@ POST 请求上限 64 KiB，只接受 game_id 和非空 config。按字段合并�
 ### 本地准备与移除
 
 在 Launcher 目录执行 `python original_jp.py amakano_1_plus amakano_ss amakano_ss_plus amakano_2_plus`，仅对尚未准备的 ID 执行。工具将筛选的资源复制到 `E:\Galgame\Tools\OriginalJP\<id>`，不复制存档、汉化更新、翻译代理 DLL 或破解程序。仅检查 KIF 公开头。副本采用本地 save 目录和 [LE 独立配置](https://github.com/xupefei/Locale-Emulator/blob/master/LEProc/Program.cs)，由 LEProc.exe -run 调用。拒绝覆盖已有副本。要停用时关闭游戏后将副本连同 save 整体归档到别处。1 PE 缺原文脚本，2 缺独立 cs2.exe，不能以 BootMenu 或汉化程序替代。
+
+## MeguLit 快捷启动与联动
+
+| 接口 | 约定 |
+|---|---|
+| `GET /api/tools` | `{"ok":true,"megulit":{"available":true},"locale_emulator":{"available":true}}`。按固定文件路径实时检测，不执行程序。 |
+| `GET /api/games` | 每项新增 `has_native_bilingual`（true / false / null 未核实）、`needs_external_study_tool` 和 `megulit_available`。仅已确认没有内置或补丁切换的非 PSP 游戏标记为需要外部工具。 |
+| `POST /api/update_game` | `{"id":"…","native_bilingual":true}` 标记已确认的官方或补丁能力。false 表示已确认无切换，null 恢复内置判断。学习配置中的 mode 不改变此能力。 |
+| `POST /api/tools/megulit` | 只接受 `{}`，固定调用 `E:\Galgame\Tools\MeguLit\MeguLit.exe`，以所在目录为 cwd。返回 `{"ok":true,"message":"…"}`。已运行时复用，缺失或启动失败时 ok 为 false。传路径或参数返回 HTTP 400。 |
+| `POST /api/launch` | `{"id":"amakano_ss","variant":"ja","with_megulit":true}`。可选布尔值，默认 false。只有日文入口可用且需要外部工具时可启用。先检查游戏，再打开或复用工具，最后请求 LE。工具缺失或失败时不启动游戏，LE 启动失败时保留已开的工具。 |
+
+前端可按 `needs_external_study_tool && megulit_available` 显示快捷入口，日文联动再检查 `japanese_launch.ready`。快捷启动不代选 Hook、不自动写剪贴板或切换语言。

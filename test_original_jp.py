@@ -2,7 +2,7 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import learning
 import original_jp as jp
@@ -37,8 +37,13 @@ class LaunchTests(unittest.TestCase):
             (self.src/name).touch()
         jp.prepare(self.gid)
         self.spawn = Mock()
+        self.tool = root/"MeguLit.exe"
+        self.tool.touch()
+        self.spawn.return_value.poll.return_value = None
+        self.enterContext(patch.object(server.scaling, "windows", return_value=[]))
         self.enterContext(patch.multiple(
             server, load_games=Mock(return_value=[self.game]), save_games=Mock(),
+            MEGULIT=self.tool, megulit_process=None,
             spawn_foreground=self.spawn, user32=Mock(), threading=Mock(),
             _enum_visible_windows=Mock(return_value=[]), bring_new_window_to_front=Mock(),
             ACTIVE=set(), COOLDOWN={}))
@@ -79,6 +84,63 @@ class LaunchTests(unittest.TestCase):
     def test_default_unchanged(self):
         self.assertTrue(self.post(dict(id=self.gid))["ok"])
         self.spawn.assert_called_once_with([str(self.zh), "-chs"], cwd=str(self.src))
+
+    def test_tools_and_bilingual_flags(self):
+        req = Mock(path="/api/tools")
+        req._send_json.side_effect = lambda data: data
+        tools = server.LauncherHandler.do_GET(req)
+        self.assertTrue(tools["megulit"]["available"])
+        self.assertTrue(tools["locale_emulator"]["available"])
+        for gid, native, external in (("steam_1230140", True, False),
+                                      (learning.SENREN, True, False),
+                                      ("unknown", None, False),
+                                      ("summer_pockets_rb", False, True),
+                                      (self.gid, False, True)):
+            game = server.enrich_game(dict(self.game, id=gid))
+            self.assertIs(game["has_native_bilingual"], native)
+            self.assertIs(game["needs_external_study_tool"], external)
+        self.post(dict(id=self.gid, native_bilingual=True), "/api/update_game")
+        self.assertFalse(server.enrich_game(self.game)["needs_external_study_tool"])
+        self.assertFalse(self.post(dict(id=self.gid, variant="ja", with_megulit=True))["ok"])
+        self.post(dict(id=self.gid, native_bilingual=None), "/api/update_game")
+        self.assertTrue(server.enrich_game(self.game)["needs_external_study_tool"])
+        self.spawn.assert_not_called()
+
+    def test_shortcut_and_deduplication(self):
+        endpoint = "/api/tools/megulit"
+        self.assertFalse(self.post({"path": "not-allowed.exe"}, endpoint)["ok"])
+        self.assertTrue(self.post({}, endpoint)["ok"])
+        self.assertTrue(self.post({}, endpoint)["ok"])
+        self.spawn.assert_called_once_with([str(self.tool)], cwd=str(self.tool.parent))
+        server.save_games.assert_not_called()
+
+    def test_manual_megulit(self):
+        server.scaling.windows.return_value = [(3, 45)]
+        with patch.object(server.scaling, "path_for", return_value=self.tool):
+            self.assertTrue(server.open_megulit()[0])
+        self.spawn.assert_not_called()
+
+    def test_linked_launch(self):
+        body = dict(id=self.gid, variant="ja", with_megulit=True)
+        self.assertTrue(self.post(body)["ok"])
+        self.assertEqual(self.spawn.call_args_list, [
+            call([str(self.tool)], cwd=str(self.tool.parent)),
+            call([str(jp.LE), "-run", str(self.exe)], cwd=str(self.exe.parent))])
+        self.assertFalse(self.post(body)["ok"])
+        self.assertEqual(self.spawn.call_count, 2)
+
+    def test_linked_rejections(self):
+        body = dict(id=self.gid, variant="ja", with_megulit=True)
+        for change in (dict(variant="default"), dict(with_megulit="false"), dict(id="bad")):
+            self.assertFalse(self.post({**body, **change})["ok"])
+        self.tool.unlink()
+        self.assertFalse(self.post(body)["ok"])
+        self.assertFalse(server.enrich_game(self.game)["megulit_available"])
+        self.spawn.assert_not_called()
+        self.tool.touch()
+        self.spawn.side_effect = OSError("mock")
+        self.assertFalse(self.post(body)["ok"])
+        self.spawn.assert_called_once_with([str(self.tool)], cwd=str(self.tool.parent))
 
     def test_no_fallback(self):
         self.assertFalse(self.post(dict(id=self.gid, variant="other"))["ok"])
