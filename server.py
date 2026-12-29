@@ -1,6 +1,10 @@
 import snapshots
 import scaling
-from learning import PROFILES
+# Study is optional. A damaged helper must never prevent a game launch.
+try:
+    from learning import PROFILES
+except Exception:
+    PROFILES = {}
 import ctypes
 import ctypes.wintypes
 import io
@@ -352,8 +356,12 @@ def enrich_game(game):
         g["can_backup"] = True
     except (OSError, ValueError):
         g["can_backup"] = False
-    if g["id"] in PROFILES:
-        g["study_hint"] = PROFILES[g["id"]][2]
+    try:
+        profile = PROFILES.get(g["id"])
+        if profile and isinstance(profile[2], str):
+            g["study_hint"] = profile[2]
+    except (AttributeError, IndexError, KeyError, TypeError):
+        pass
     return g
 
 
@@ -582,7 +590,7 @@ def open_study():
         elif study_process is None or study_process.poll() is not None:
             pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
             study_process = subprocess.Popen([pythonw, os.path.join(BASE_DIR, "study.pyw")], cwd=BASE_DIR)
-    return "游戏显示日文后按 Alt + F8，显示中文后按 Alt + F7"
+    return "Alt + F7 读中文，Alt + F8 读日文，Alt + F6 切换已配对的原句"
 
 
 class LauncherHandler(BaseHTTPRequestHandler):
