@@ -1,0 +1,23 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "type":"object","additionalProperties":false,"required":["version","games"],
+  "properties":{
+    "version":{"const":1},
+    "games":{"type":"object","additionalProperties":{"$ref":"#/$defs/profile"}}
+  },
+  "$defs":{
+    "key":{"type":["string","null"],"maxLength":24,"pattern":"^((CTRL|SHIFT|ALT)\\+)*([A-Z0-9]|F([1-9]|1[0-9]|2[0-4]))$"},
+    "profile":{
+      "type":"object","additionalProperties":false,
+      "required":["mode","jp_key","zh_key","source","clipboard_lang","debounce_ms","processes"],
+      "properties":{
+        "mode":{"enum":["native","pairs","off"]},
+        "jp_key":{"$ref":"#/$defs/key"},"zh_key":{"$ref":"#/$defs/key"},
+        "source":{"enum":["ocr","clipboard"]},
+        "clipboard_lang":{"enum":["ja","zh"]},
+        "debounce_ms":{"type":"integer","minimum":100,"maximum":3000},
+        "processes":{"type":"array","maxItems":16,"items":{"type":"string","pattern":"^[^\\\\/:*?\"<>|\\u0000-\\u001f]{1,220}\\.[Ee][Xx][Ee]$"}}
+      }
+    }
+  }
+}

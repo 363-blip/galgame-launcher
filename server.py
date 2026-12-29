@@ -617,6 +617,14 @@ class LauncherHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(parsed.path)
 
+        if path == "/api/study/config":
+            try:
+                import study_config
+                gid = urllib.parse.parse_qs(parsed.query,keep_blank_values=True).get("game_id",[None])[0]
+                return self._send_json({"ok": True, "config": study_config.get(load_games(),gid)})
+            except (ValueError, OSError, ImportError) as e:
+                return self._send_json({"ok": False, "message": str(e)},400)
+
         if path == "/api/ping":
             return self._send_json({"ok": True, "app": "GalgameLauncher"})
 
@@ -692,6 +700,11 @@ class LauncherHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
+        if path.startswith("/api/study/"):
+            size = int(self.headers.get("Content-Length",0))
+            limit = 64*1024*1024 if path=="/api/study/import" else 64*1024
+            if not 0 < size <= limit:
+                return self._send_json({"ok":False,"message":"请求为空或过大"},413)
         try:
             body = self._read_json()
         except Exception as e:
@@ -716,6 +729,13 @@ class LauncherHandler(BaseHTTPRequestHandler):
             elif action == "restore":
                 snapshots.restore(game, body["version"])
             return self._send_json({"ok": True, "versions": snapshots.history(game)})
+
+        if path == "/api/study/config":
+            import study_config
+            if not isinstance(body,dict) or set(body)!={"game_id","config"}:
+                raise ValueError("需要 game_id 和 config")
+            cfg=study_config.update(load_games(),body["game_id"],body["config"])
+            return self._send_json({"ok":True,"config":cfg,"restart_study":True})
 
         if path == "/api/study":
             return self._send_json({"ok": True, "message": open_study()})

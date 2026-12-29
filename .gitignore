@@ -8,3 +8,6 @@ backups/
 *.log
 vocabulary.sqlite3*
 study-pairs.sqlite3*
+
+study-config.json
+.study-*.tmp
