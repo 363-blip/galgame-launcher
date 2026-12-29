@@ -46,13 +46,14 @@ for(const [id,def] of Object.entries({art:72,density:26,speed:75,opacity:55,size
   };
 }
 $("size").oninput();
-$("scaleMode").value = localStorage.gal_scale || "lite";
+$("scaleMode").value = localStorage.gal_scale || "quality";
 $("scaleMode").onchange = () => localStorage.gal_scale = $("scaleMode").value;
 async function openStudy() {
   const res = await api("/api/study", {});
   toast(res.message, 5000);
 }
-$("studyBtn").onclick = $("studySettings").onclick = openStudy;
+$("studyBtn").onclick = () => openStudyCenter();
+$("studySettings").onclick = openStudy;
 $("autoBackup").checked=localStorage.gal_auto==="1";
 $("autoBackup").onchange=()=>localStorage.gal_auto=$("autoBackup").checked?"1":"0";
 function compact(on){
@@ -974,6 +975,7 @@ document.addEventListener("keydown", e => {
     closeModal("detailModal");
     closeModal("formModal");
     closeModal("scanModal");
+    closeModal("studyCenterModal");
   }
 });
 
@@ -1011,4 +1013,202 @@ loadGames();
   wide.addEventListener("change",fit);
   $("size").addEventListener("input",fit);
   fit();
+})();
+
+
+// ===== V3.0 Study Center (Universal Bilingual Config & Route-A Importer) =====
+let studyImportFiles = [];
+let studyPreviewReady = false;
+
+function switchStudyTab(tab) {
+  document.querySelectorAll(".study-tab").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+  $("studyTabConfig").classList.toggle("active", tab === "config");
+  $("studyTabImport").classList.toggle("active", tab === "import");
+  $("studyTabGuide").classList.toggle("active", tab === "guide");
+}
+
+function applyDefaultJCKeys() {
+  $("sc_jp_key").value = "J";
+  $("sc_zh_key").value = "C";
+  toast("已填入统一推荐键：J 切日文 / C 切中文");
+}
+
+async function openStudyCenter(gameId = null, tab = "config") {
+  const eligible = (allGames || []).filter(g => g.launch_type !== "ppsspp");
+  const opts = eligible.map(g => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.title)}</option>`).join("");
+  $("sc_game").innerHTML = opts;
+  $("si_game").innerHTML = opts;
+  if (gameId && eligible.some(g => g.id === gameId)) {
+    $("sc_game").value = gameId;
+    $("si_game").value = gameId;
+  }
+  switchStudyTab(tab);
+  $("studyCenterModal").classList.add("open");
+  if ($("sc_game").value) {
+    await loadStudyConfigForGame($("sc_game").value);
+  }
+}
+
+async function loadStudyConfigForGame(gameId) {
+  if (!gameId) return;
+  $("sc_status").textContent = "读取配置中...";
+  try {
+    const res = await fetch(`/api/study/config?game_id=${encodeURIComponent(gameId)}`).then(r => r.json());
+    if (!res.ok) { $("sc_status").textContent = res.message || "读取失败"; return; }
+    const cfg = res.config || {};
+    $("sc_mode").value = cfg.mode || "native";
+    $("sc_source").value = cfg.source || "ocr";
+    $("sc_jp_key").value = cfg.jp_key || "";
+    $("sc_zh_key").value = cfg.zh_key || "";
+    $("sc_clip_lang").value = cfg.clipboard_lang || "ja";
+    $("sc_debounce").value = cfg.debounce_ms != null ? cfg.debounce_ms : 250;
+    $("sc_processes").value = Array.isArray(cfg.processes) ? cfg.processes.join(", ") : "";
+    $("sc_status").textContent = "已加载当前游戏配置";
+  } catch (e) {
+    $("sc_status").textContent = "读取配置异常";
+  }
+}
+
+async function saveStudyConfig() {
+  const gameId = $("sc_game").value;
+  if (!gameId) return;
+  const procs = $("sc_processes").value.split(/[\n,，]+/).map(s => s.trim()).filter(Boolean);
+  const jp = $("sc_jp_key").value.trim().toUpperCase() || null;
+  const zh = $("sc_zh_key").value.trim().toUpperCase() || null;
+  const config = {
+    mode: $("sc_mode").value,
+    source: $("sc_source").value,
+    jp_key: jp,
+    zh_key: zh,
+    clipboard_lang: $("sc_clip_lang").value,
+    debounce_ms: Number($("sc_debounce").value) || 250,
+    processes: procs,
+  };
+  $("sc_status").textContent = "保存中...";
+  try {
+    const res = await api("/api/study/config", { game_id: gameId, config });
+    if (!res.ok) {
+      $("sc_status").textContent = res.message || "保存失败";
+      toast(res.message || "保存失败", 4000);
+      return;
+    }
+    $("sc_status").textContent = res.restart_study ? "已保存（如悬浮助手开着请重启一次生效）" : "已保存";
+    toast("学习配置已保存！");
+    await loadGames();
+  } catch (e) {
+    $("sc_status").textContent = "保存请求异常";
+  }
+}
+
+function guessLangFromName(name) {
+  const low = name.toLowerCase();
+  if (/(^|[._-])(ja|jp|jpn)([._-]|$)/.test(low) || low.includes("日文") || low.includes("原文")) return "ja";
+  if (/(^|[._-])(zh|chs|cht|cn)([._-]|$)/.test(low) || low.includes("中文") || low.includes("汉化")) return "zh";
+  return "";
+}
+
+async function handleStudyFiles(fileList) {
+  const arr = Array.from(fileList || []);
+  if (!arr.length) return;
+  studyImportFiles = [];
+  studyPreviewReady = false;
+  $("si_commitBtn").disabled = true;
+  $("si_report").style.display = "none";
+  for (const f of arr) {
+    const content = await f.text();
+    const isTxt = f.name.toLowerCase().endsWith(".txt");
+    studyImportFiles.push({
+      name: f.name,
+      content,
+      lang: isTxt ? (guessLangFromName(f.name) || (studyImportFiles.length === 0 ? "ja" : "zh")) : null,
+    });
+  }
+  renderStudyFileList();
+}
+
+function renderStudyFileList() {
+  const el = $("si_fileList");
+  if (!studyImportFiles.length) { el.innerHTML = ""; return; }
+  el.innerHTML = studyImportFiles.map((f, idx) => {
+    const langSel = f.name.toLowerCase().endsWith(".txt")
+      ? `<select class="pill-select" style="padding:2px 8px;font-size:12px;" onchange="studyImportFiles[${idx}].lang=this.value;studyPreviewReady=false;$('si_commitBtn').disabled=true;">
+           <option value="ja" ${f.lang === "ja" ? "selected" : ""}>日文原文 (ja)</option>
+           <option value="zh" ${f.lang === "zh" ? "selected" : ""}>中文译文 (zh)</option>
+         </select>`
+      : `<span class="study-sub">双语对照表</span>`;
+    return `<div class="study-file-item"><span>📄 ${escapeHtml(f.name)} (${Math.round(f.content.length / 1024 * 10) / 10} KB)</span>${langSel}</div>`;
+  }).join("");
+}
+
+function clearStudyImport() {
+  studyImportFiles = [];
+  studyPreviewReady = false;
+  $("si_fileInput").value = "";
+  $("si_fileList").innerHTML = "";
+  $("si_report").style.display = "none";
+  $("si_commitBtn").disabled = true;
+}
+
+async function runStudyImport(preview) {
+  const gameId = $("si_game").value;
+  if (!gameId) return toast("请先选择目标游戏");
+  if (!studyImportFiles.length) return toast("请先拖入或选择双语文件");
+  const filesPayload = studyImportFiles.map(f => {
+    const item = { name: f.name, content: f.content };
+    if (f.name.toLowerCase().endsWith(".txt") && f.lang) item.lang = f.lang;
+    return item;
+  });
+  const repEl = $("si_report");
+  repEl.style.display = "block";
+  repEl.innerHTML = `<div class="study-sub">${preview ? "正在预检对齐..." : "正在原子写入 SQLite 双语库..."}</div>`;
+  try {
+    const res = await api("/api/study/import", { game_id: gameId, preview, files: filesPayload });
+    if (!res.ok) {
+      repEl.innerHTML = `<div style="color:#fda4af;">❌ ${escapeHtml(res.message || "导入失败")}</div>`;
+      $("si_commitBtn").disabled = true;
+      return;
+    }
+    const r = res.report || {};
+    const cov = Math.round((r.coverage || 0) * 1000) / 10;
+    const bm = r.by_method || {};
+    const issuesHtml = (r.issues || []).length
+      ? `<div class="sr-issues"><b>发现问题（最多显示 30 条）：</b><br/>` +
+        r.issues.map(it => `• ${escapeHtml(it.reason)} (ja行:${it.ja_row ?? "-"}, zh行:${it.zh_row ?? "-"})`).join("<br/>") + `</div>`
+      : "";
+    repEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <b>${preview ? "🔍 预检对齐报告（未写库）" : "✅ 正式入库完成"}</b>
+        <span style="font-weight:700;color:#f9a8d4;">覆盖率 ${cov}% (${r.matched || 0} 条)</span>
+      </div>
+      <div class="sr-bar-bg"><div class="sr-bar-fill" style="width:${Math.min(100, cov)}%"></div></div>
+      <div class="sr-stats">
+        <div class="sr-stat">语音 ID 命中<b>${bm.voice || 0}</b></div>
+        <div class="sr-stat">场景行号命中<b>${bm.scene_line || 0}</b></div>
+        <div class="sr-stat">直导/顺序<b>${(bm.direct || 0) + (bm.scene_order || 0)}</b></div>
+        <div class="sr-stat">冲突/未匹配<b>${(r.conflicts || 0)} / ${(r.unmatched_ja || 0) + (r.unmatched_zh || 0)}</b></div>
+        ${preview ? "" : `<div class="sr-stat">新增入库<b>${r.inserted || 0}</b></div><div class="sr-stat">已存在跳过<b>${r.duplicates || 0}</b></div>`}
+      </div>
+      ${issuesHtml}`;
+    if (preview && (r.matched || 0) > 0) {
+      studyPreviewReady = true;
+      $("si_commitBtn").disabled = false;
+    } else if (!preview) {
+      $("si_commitBtn").disabled = true;
+      toast(`导入完成：新增 ${r.inserted || 0} 条对照！`);
+    }
+  } catch (e) {
+    repEl.innerHTML = `<div style="color:#fda4af;">❌ 请求失败</div>`;
+  }
+}
+
+(function initStudyDropzone() {
+  const dz = $("si_dropzone");
+  if (!dz) return;
+  dz.addEventListener("dragover", e => { e.preventDefault(); dz.classList.add("dragover"); });
+  dz.addEventListener("dragleave", () => dz.classList.remove("dragover"));
+  dz.addEventListener("drop", e => {
+    e.preventDefault();
+    dz.classList.remove("dragover");
+    if (e.dataTransfer?.files?.length) void handleStudyFiles(e.dataTransfer.files);
+  });
 })();

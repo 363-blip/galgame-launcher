@@ -156,13 +156,32 @@ class Monitor(c.Structure):
     _fields_=[("size",w.DWORD),("screen",w.RECT),("work",w.RECT),("flags",w.DWORD)]
 
 
-def candidate(root):
+def _under_root(path, root):
+    try:
+        rp = str(path.resolve()).casefold()
+        rr = str(root.resolve()).casefold().rstrip("\\") + "\\"
+        return rp.startswith(rr)
+    except OSError:
+        return False
+
+
+def _send_alt_enter():
+    VK_MENU, VK_RETURN, KEYEVENTF_KEYUP = 0x12, 0x0D, 0x0002
+    u.keybd_event(VK_MENU, 0, 0, 0)
+    u.keybd_event(VK_RETURN, 0, 0, 0)
+    u.keybd_event(VK_RETURN, 0, KEYEVENTF_KEYUP, 0)
+    u.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
+
+
+def candidate(root, allow_fullscreen=False):
     h=u.GetForegroundWindow()
-    if not h or u.IsIconic(h) or u.IsZoomed(h):
+    if not h or u.IsIconic(h):
+        return
+    if not allow_fullscreen and u.IsZoomed(h):
         return
     pid=pid_for(h)
     path=path_for(pid)
-    if not path or path.parent!=root or path.name.lower() in EXCLUDE:
+    if not path or not _under_root(path, root) or path.name.lower() in EXCLUDE:
         return
     cls=c.create_unicode_buffer(256)
     if not u.GetClassNameW(h,cls,256) or cls.value in ("#32770","ConsoleWindowClass"):
@@ -174,7 +193,9 @@ def candidate(root):
         return
     width=info.screen.right-info.screen.left
     height=info.screen.bottom-info.screen.top
-    if box.right < 600 or box.bottom < 350 or box.right>=width or box.bottom>=height:
+    if box.right < 600 or box.bottom < 350:
+        return
+    if not allow_fullscreen and (box.right>=width or box.bottom>=height):
         return
     return h,pid,path,cls.value,box.right,box.bottom
 
@@ -190,9 +211,18 @@ def watch(root, preset):
             return
         last=None
         count=0
+        tried_windowed=False
         for _ in range(150):
             time.sleep(.4)
             hit=candidate(root)
+            if not hit and not tried_windowed:
+                fs_hit=candidate(root, allow_fullscreen=True)
+                if fs_hit:
+                    tried_windowed=True
+                    log(f"检测到全屏/最大化老游戏 {fs_hit[2].name}，尝试发送 Alt+Enter 切换窗口化以便超分")
+                    _send_alt_enter()
+                    time.sleep(1.0)
+                    continue
             count=count+1 if hit and hit==last else 0
             last=hit
             if count>=3:

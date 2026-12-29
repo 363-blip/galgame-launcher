@@ -19,7 +19,7 @@
       <div class="brand">
         <div class="brand-logo"><img src="/icon_custom_q.ico" alt="icon" /></div>
         <div class="brand-text">
-          <h1>Galgame 启动器 <small>2.5</small></h1>
+          <h1>Galgame 启动器 <small>3.0</small></h1>
           <div class="en-sub" id="headerStats">VISUAL NOVEL ARCHIVE</div>
         </div>
       </div>
@@ -77,7 +77,7 @@
           <option value="off">关闭</option>
         </select>
       </label>
-      <p>启动游戏后，让游戏窗口保持在前台。全屏、最大化和 PPSSPP 会跳过。Alt + Shift + A 临时切换缩放。</p>
+      <p>启动游戏后，低分全屏老游戏会自动尝试切窗口化并触发超分（PPSSPP 使用内置 6× 渲染）。Win + Shift + A 随时开关超分，Win + Shift + D 呼出画质工具条。</p>
       <label>中日学习 · 按需识别 <button class="btn" id="studySettings">日语查词</button></label>
       <p>《千恋＊万花》按 J 看日文，按 Alt + F8 读取，悬停查词。保持同一句按 C 看中文，再按 Alt + F7 读取。Alt + F9 收藏。助手中点击「对照库」确认或导入原句。Alt + F6 切换已配对的日文、中文和双语。未配对时可选中中文查词。</p>
       <label>本地游戏退出后备份专用存档 <input id="autoBackup" type="checkbox"></label>
@@ -219,6 +219,132 @@
         </div>
       </div>
       <div id="scanResults">正在扫描...</div>
+    </div>
+  </div>
+
+  <!-- V3.0 Study Center Modal -->
+  <div id="studyCenterModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('studyCenterModal')">
+    <div class="modal study-modal">
+      <button class="modal-close" onclick="closeModal('studyCenterModal')">✕</button>
+      <div class="study-modal-head">
+        <div>
+          <div class="form-title" style="margin-bottom:2px;">📚 中日学习中心 <span class="study-ver">V3.0</span></div>
+          <div class="study-sub">路线 A：100% 真实官方原文对照 · 推荐统一 <b>J 切日文 / C 切中文</b></div>
+        </div>
+        <button class="btn btn-primary btn-sm" onclick="openStudy()">🚀 启动学习悬浮助手</button>
+      </div>
+
+      <div class="study-tabs">
+        <button class="study-tab active" data-tab="config" onclick="switchStudyTab('config')">⚙ 游戏配置</button>
+        <button class="study-tab" data-tab="import" onclick="switchStudyTab('import')">📥 双语包导入（路线 A）</button>
+        <button class="study-tab" data-tab="guide" onclick="switchStudyTab('guide')">⌨ 快捷键与说明</button>
+      </div>
+
+      <!-- Tab 1: Per-game config -->
+      <div id="studyTabConfig" class="study-pane active">
+        <div class="form-grid" style="margin-top:8px;">
+          <div class="form-row full">
+            <label>选择游戏（自动加载配置，不含 PSP）</label>
+            <select id="sc_game" onchange="loadStudyConfigForGame(this.value)"></select>
+          </div>
+          <div class="form-row">
+            <label>双语学习模式</label>
+            <select id="sc_mode">
+              <option value="native">原生多语键（推荐：官方内置中日文）</option>
+              <option value="pairs">本地双语对照库（汉化版导入原文后切换）</option>
+              <option value="off">停用学习助手</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label>台词输入来源</label>
+            <select id="sc_source">
+              <option value="ocr">按需截图 OCR 识别（默认）</option>
+              <option value="clipboard">剪贴板直连（Textractor / LunaTranslator 零错字）</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label>切日文键 (jp_key)</label>
+            <input id="sc_jp_key" placeholder="例如：J 或 CTRL+J" />
+          </div>
+          <div class="form-row">
+            <label>切中文键 (zh_key)</label>
+            <input id="sc_zh_key" placeholder="例如：C 或 CTRL+C" />
+          </div>
+          <div class="form-row full" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span class="study-sub">快捷预设：与《千恋＊万花》一致，推荐统一设为 <code>J</code> 切日文 / <code>C</code> 切中文</span>
+            <button class="btn btn-sm" type="button" onclick="applyDefaultJCKeys()">✨ 一键填 J / C</button>
+          </div>
+          <div class="form-row">
+            <label>剪贴板输出语言</label>
+            <select id="sc_clip_lang">
+              <option value="ja">日文原文 (ja)</option>
+              <option value="zh">中文台词 (zh)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label>剪贴板防抖 (100–3000 ms)</label>
+            <input id="sc_debounce" type="number" min="100" max="3000" value="250" />
+          </div>
+          <div class="form-row full">
+            <label>监听进程名（每行或逗号分隔 .exe 文件名，剪贴板模式必填）</label>
+            <input id="sc_processes" placeholder="例如：Amakano_CHS.exe, Amakano.exe" />
+          </div>
+        </div>
+        <div class="study-actions">
+          <span id="sc_status" class="study-sub"></span>
+          <button class="btn btn-primary" type="button" onclick="saveStudyConfig()">💾 保存配置</button>
+        </div>
+      </div>
+
+      <!-- Tab 2: Route A Bilingual Pack Importer -->
+      <div id="studyTabImport" class="study-pane">
+        <div class="form-grid" style="margin-top:8px;">
+          <div class="form-row full">
+            <label>导入目标游戏</label>
+            <select id="si_game"></select>
+          </div>
+        </div>
+        <div id="si_dropzone" class="study-dropzone" onclick="document.getElementById('si_fileInput').click()">
+          <div style="font-size:24px;margin-bottom:4px;">📂</div>
+          <div style="font-weight:600;">拖拽文件到这里，或点击选择双语包</div>
+          <div class="study-sub">支持 1 份 <code>.tsv / .csv / .json</code> 双语表，或 2 份成对中日 <code>.txt</code> 脚本（优先按语音 ID 自动对齐）</div>
+          <input id="si_fileInput" type="file" multiple accept=".tsv,.csv,.json,.txt" style="display:none;" onchange="handleStudyFiles(this.files)" />
+        </div>
+        <div id="si_fileList" class="study-filelist"></div>
+        <div id="si_report" class="study-report" style="display:none;"></div>
+        <div class="study-actions">
+          <button class="btn btn-sm" type="button" onclick="clearStudyImport()">清空文件</button>
+          <div style="display:flex;gap:8px;">
+            <button class="btn" type="button" onclick="runStudyImport(true)">🔍 预检对齐</button>
+            <button class="btn btn-primary" id="si_commitBtn" type="button" disabled onclick="runStudyImport(false)">✅ 确认入库</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Shortcuts & Guide -->
+      <div id="studyTabGuide" class="study-pane">
+        <div class="study-guide-grid">
+          <div class="study-guide-card">
+            <div class="sg-title">🎯 统一推荐语言键</div>
+            <div class="sg-row"><kbd>J</kbd> <span>游戏内切日文（官方多语版）</span></div>
+            <div class="sg-row"><kbd>C</kbd> <span>游戏内切中文（官方多语版）</span></div>
+          </div>
+          <div class="study-guide-card">
+            <div class="sg-title">📚 学习悬浮助手快捷键</div>
+            <div class="sg-row"><kbd>Alt + F6</kbd> <span>切换已配对的日文 / 中文 / 双语</span></div>
+            <div class="sg-row"><kbd>Alt + F7</kbd> <span>读取当前中文台词</span></div>
+            <div class="sg-row"><kbd>Alt + F8</kbd> <span>读取当前日文台词并查词</span></div>
+            <div class="sg-row"><kbd>Alt + F9</kbd> <span>收藏当前生词</span></div>
+          </div>
+          <div class="study-guide-card full">
+            <div class="sg-title">🔗 路线 A 原则 &amp; 剪贴板零错字模式</div>
+            <p class="study-sub" style="line-height:1.6;">
+              1. <b>永不修改游戏本体/存档</b>，绝不用机翻冒充日文原文；导入时优先按共享<b>语音 ID</b>（如 <code>vo_00123.ogg</code>）对齐，其次按场景行号对齐。<br/>
+              2. 若使用 <b>Textractor / LunaTranslator</b>，在取字工具开启「自动复制到剪贴板」，再于「游戏配置」切到剪贴板模式即可实现 100% 零错字实时分词与查词。
+            </p>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
