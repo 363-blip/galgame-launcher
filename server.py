@@ -20,6 +20,7 @@ import threading
 import time
 import urllib.parse
 from datetime import datetime
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # Keep network and image libraries out of the normal launch path.
@@ -58,6 +59,18 @@ NATIVE_BILINGUAL = {"steam_1144400", "steam_1277930", "steam_1829980",
                     "steam_2458530", "steam_1230140"}
 
 
+def validate_launch_options(body):
+    if type(body.get("use_locale_emulator", False)) is not bool:
+        raise ValueError("use_locale_emulator 仅接受布尔值")
+    if body.get("native_bilingual") is not None and type(body["native_bilingual"]) is not bool:
+        raise ValueError("native_bilingual 仅接受布尔值或 null")
+
+
+def uses_locale_emulator(game):
+    return (game.get("use_locale_emulator") is True
+            and game.get("launch_type") not in ("steam", "ppsspp"))
+
+
 def native_bilingual(game):
     override = game.get("native_bilingual")
     if isinstance(override, bool):
@@ -88,12 +101,33 @@ def open_megulit():
             return False, f"MeguLit 启动失败：{exc}"
 
 
-def wait_for_japanese_game(exe):
+def le_command(exe, args):
+    """LEProc -run needs a per-application profile, even on first launch."""
+    if exe.suffix.lower() != ".exe":
+        raise ValueError("Locale Emulator 需要 .exe 启动目标")
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        raise ValueError("launch_args 需要字符串数组")
+    profile = exe.with_suffix(exe.suffix + ".le.config")
+    if not profile.is_file():
+        if exe.is_relative_to(original_jp.RUNTIMES.resolve()):
+            raise ValueError("独立日文副本缺少专用配置，请检查副本")
+        # Never replace an existing LE profile. Without it -run just opens LEGUI.
+        try:
+            with profile.open("xb") as stream:
+                stream.write(original_jp.PROFILE)
+        except OSError as exc:
+            raise OSError(f"无法新建 LE 配置 {profile}：{exc}") from exc
+    # LEProc joins its already-parsed arguments with spaces. Preserve inner quotes.
+    return [str(original_jp.LE), "-run", str(exe),
+            *(subprocess.list2cmdline([a]) for a in args)]
+
+
+def wait_for_le_game(exe, existing_pids=()):
     # LEProc can exit before the game creates its first window.
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         for hwnd, pid, _ in _enum_visible_windows():
-            if scaling.path_for(pid) != exe:
+            if pid in existing_pids or scaling.path_for(pid) != exe:
                 continue
             handle = scaling.k.OpenProcess(0x100000, False, pid)
             if handle:
@@ -108,11 +142,11 @@ def wait_for_japanese_game(exe):
     return False
 
 
-def track_session(proc, gid, auto, jp=None):
+def track_session(proc, gid, auto, le_target=None, *, japanese_copy=False, existing_pids=()):
     start = time.monotonic()
     try:
-        if jp:
-            if not wait_for_japanese_game(jp):
+        if le_target:
+            if not wait_for_le_game(le_target, existing_pids):
                 return
         else:
             proc.wait()
@@ -126,9 +160,9 @@ def track_session(proc, gid, auto, jp=None):
         if auto and game:
             try:
                 source = game
-                if jp:
-                    source = dict(game, id=gid + "_ja", workdir=str(jp.parent),
-                                  save_dir=str(jp.parent / "save"))
+                if japanese_copy:
+                    source = dict(game, id=gid + "_ja", workdir=str(le_target.parent),
+                                  save_dir=str(le_target.parent / "save"))
                 snapshots.snapshot(source, True)
                 result = "已自动备份"
             except Exception as exc:
@@ -366,6 +400,7 @@ def find_best_exe(folder, preferred_target=""):
 
 def enrich_game(game):
     g = dict(game)
+    g.setdefault("use_locale_emulator", False)
     g.setdefault("native_bilingual", None)
     ltype = g.get("launch_type", "exe")
     workdir = g.get("workdir", "")
@@ -402,6 +437,10 @@ def enrich_game(game):
         g["ready"] = ok
         g["ready_label"] = "就绪" if ok else "找不到启动文件"
         g["resolved_target"] = target if ok else ""
+
+    if uses_locale_emulator(g) and not original_jp.LE.is_file():
+        g["ready"] = False
+        g["ready_label"] = "缺少 Locale Emulator（LEProc.exe）"
 
     cover_rel = g.get("cover", "")
     cover_abs = os.path.join(BASE_DIR, cover_rel.replace("/", os.sep)) if cover_rel else ""
@@ -459,6 +498,9 @@ def _launch(game_id, minimize_launcher, auto, variant="default", with_megulit=Fa
     args = g.get("launch_args") or []
 
     jp = None
+    use_le = variant == "default" and uses_locale_emulator(g)
+    if use_le and not original_jp.LE.is_file():
+        return False, f"找不到 Locale Emulator（LEProc.exe）：{original_jp.LE}", None
     if variant == "ja":
         try:
             jp = original_jp.check(g, full=True)
@@ -471,11 +513,12 @@ def _launch(game_id, minimize_launcher, auto, variant="default", with_megulit=Fa
             if not opened:
                 return False, tool_message, None
 
-    before_hwnds = [h for h, _, _ in _enum_visible_windows()]
+    le_target = jp
+    before = _enum_visible_windows()
+    before_hwnds = [h for h, _, _ in before]
     user32.AllowSetForegroundWindow(ASFW_ANY)
 
     try:
-        spawned_pid = None
         if jp:
             if minimize_launcher:
                 minimize_launcher_window()
@@ -497,40 +540,46 @@ def _launch(game_id, minimize_launcher, auto, variant="default", with_megulit=Fa
             if minimize_launcher:
                 minimize_launcher_window()
             proc = spawn_foreground([target, args[0]], cwd=workdir or os.path.dirname(target))
-            spawned_pid = proc.pid
-            bring_new_window_to_front(spawned_pid, before_hwnds, timeout=6.0)
+            bring_new_window_to_front(proc.pid, before_hwnds, timeout=6.0)
             msg = f"已通过 PPSSPP 启动《{g['title']}》"
-        elif ltype == "folder_auto":
-            exe = find_best_exe(workdir, target)
-            if not exe:
-                if os.path.isdir(workdir):
-                    os.startfile(workdir)
-                    return False, "目录内目前是内层压缩包，已为你打开目录，解压后再点即可直接启动！", None
-                return False, "找不到游戏目录与启动文件", None
-            if minimize_launcher:
-                minimize_launcher_window()
-            proc = spawn_foreground([exe] + list(args), cwd=os.path.dirname(exe))
-            spawned_pid = proc.pid
-            bring_new_window_to_front(spawned_pid, before_hwnds, timeout=6.0)
-            msg = f"已启动《{g['title']}》（{os.path.basename(exe)}）"
         else:
-            exe = target if os.path.isfile(target) else find_best_exe(workdir)
+            folder_auto = ltype == "folder_auto"
+            if folder_auto:
+                exe = find_best_exe(workdir, target)
+            else:
+                exe = target if os.path.isfile(target) else find_best_exe(workdir)
             if not exe:
                 if os.path.isdir(workdir):
                     os.startfile(workdir)
-                return False, f"找不到启动文件：{target}，已为你打开游戏目录", None
+                    if folder_auto:
+                        return False, "目录内目前是内层压缩包，已为你打开目录，解压后再点即可直接启动！", None
+                return False, f"找不到游戏目录与启动文件：{target}", None
+            cwd = os.path.dirname(exe) if folder_auto else workdir or os.path.dirname(exe)
+            if use_le:
+                le_target = Path(exe).resolve(strict=True)
+                cmd = le_command(le_target, args)
+            else:
+                cmd = [exe] + list(args)
             if minimize_launcher:
                 minimize_launcher_window()
-            proc = spawn_foreground([exe] + list(args), cwd=workdir or os.path.dirname(exe))
-            spawned_pid = proc.pid
-            bring_new_window_to_front(spawned_pid, before_hwnds, timeout=6.0)
-            msg = f"已启动《{g['title']}》"
+            proc = spawn_foreground(cmd, cwd=cwd)
+            if use_le:
+                msg = f"已向 Locale Emulator 提交《{g['title']}》启动请求"
+            else:
+                bring_new_window_to_front(proc.pid, before_hwnds, timeout=6.0)
+                msg = f"已启动《{g['title']}》"
+            if folder_auto:
+                msg += f"（{os.path.basename(exe)}）"
 
         COOLDOWN[game_id] = time.monotonic() + 5
         if ltype != "steam":
             ACTIVE.add(game_id)
             backup = auto and (jp is not None or enrich_game(g)["can_backup"])
-            threading.Thread(target=track_session, args=(proc, game_id, backup, jp), daemon=False).start()
+            options = {}
+            if le_target:
+                options = dict(japanese_copy=jp is not None, existing_pids={p for _, p, _ in before})
+            threading.Thread(target=track_session, args=(proc, game_id, backup, le_target),
+                             kwargs=options, daemon=False).start()
         g["play_count"] = int(g.get("play_count", 0)) + 1
         g["last_played"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         if g.get("status") == "未玩":
@@ -539,8 +588,8 @@ def _launch(game_id, minimize_launcher, auto, variant="default", with_megulit=Fa
         save_games(games)
         result = enrich_game(g)
         result["launched_variant"] = variant
-        if jp:
-            result["resolved_target"] = str(jp)
+        if le_target:
+            result["resolved_target"] = str(le_target)
         return True, msg, result
     except Exception as e:
         return False, f"启动失败：{e}", None
@@ -883,7 +932,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 preset = body.get("scaling")
                 if isinstance(preset, str):
                     scale_game = game
-                    if game.get("launched_variant") == "ja":
+                    if game.get("launched_variant") == "ja" or uses_locale_emulator(game):
                         scale_game = dict(game, workdir=os.path.dirname(game["resolved_target"]))
                     msg += scaling.start(scale_game, preset)
             return self._send_json({"ok": ok, "message": msg, "game": game})
@@ -901,8 +950,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
             return self._send_json({"ok": True, "message": "已在资源管理器中打开"})
 
         if path in ("/api/add_game", "/api/update_game"):
-            if body.get("native_bilingual") is not None and type(body["native_bilingual"]) is not bool:
-                raise ValueError("native_bilingual 仅接受布尔值或 null")
+            validate_launch_options(body)
 
         if path == "/api/update_game":
             gid = body.get("id", "")
@@ -912,7 +960,8 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": False, "message": "未找到游戏"}, 404)
             allowed = ("title", "subtitle", "studio", "series", "platform", "cover", "hero",
                        "launch_type", "launch_target", "launch_args", "workdir", "save_dir",
-                       "status", "favorite", "notes", "routes", "native_bilingual")
+                       "status", "favorite", "notes", "routes", "native_bilingual",
+                       "use_locale_emulator")
             if gid in ACTIVE and any(k in body for k in ("save_dir", "workdir", "launch_target") if k in body and body[k] != games[idx].get(k)):
                 raise ValueError("请在游戏退出后修改启动和存档路径")
             if "cover" in body and "hero" not in body and games[idx].get("hero") in ("", None, games[idx].get("cover")):
@@ -956,6 +1005,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 "launch_type": launch_type,
                 "launch_target": launch_target,
                 "launch_args": body.get("launch_args") or [],
+                "use_locale_emulator": body.get("use_locale_emulator", False),
                 "native_bilingual": body.get("native_bilingual"),
                 "workdir": workdir,
                 "save_dir": save_dir,

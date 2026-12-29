@@ -86,6 +86,38 @@ POST 请求上限 64 KiB，只接受 game_id 和非空 config。按字段合并�
 
 业务错误格式为 {"ok":false,"message":"错误说明"}。前端不要自动重试写入请求。测试入口为 python -B -m unittest discover -q。
 
+## 通用本地启动配置
+
+`POST /api/add_game` 和 `POST /api/update_game` 均接受下列字段。更新时省略字段会保留原值。两个写接口返回的 `game` 和 `GET /api/games` 的每一项均包含这两个字段。旧条目按默认值返回，读取列表不会重写游戏库。
+
+| 字段 | 新增时默认值 | 作用 |
+|---|---|---|
+| `use_locale_emulator` | `false` | 仅接受 JSON 布尔值。true 让普通本地启动经过 Locale Emulator。Steam 和 PPSSPP 保存该值但忽略它。 |
+| `native_bilingual` | `null` | true 表示游戏或已装补丁支持中日切换，false 表示确认不支持。null 清除人工标记，按内置资料判断，未知游戏仍为 null。 |
+
+传字符串、数字或给 `use_locale_emulator` 传 null 均返回 HTTP 400 和 `{"ok":false,"message":"…"}`，不保存修改。只读字段 `has_native_bilingual` 为最终判定，只有它严格等于 false 且启动类型不是 PPSSPP 时，`needs_external_study_tool` 才为 true。转区开关与语言能力彼此独立。
+
+新增游戏示例（`POST /api/add_game`）
+
+```json
+{
+  "title": "示例游戏",
+  "launch_type": "exe",
+  "launch_target": "E:/Games/Example/Game.exe",
+  "save_dir": "E:/Games/Example/save",
+  "launch_args": ["-window"],
+  "use_locale_emulator": true,
+  "native_bilingual": false
+}
+```
+
+使用返回的 `game.id` 调用 `POST /api/launch`，例如 `{"id":"custom_…","scaling":"lite","auto_backup":true}`。若要关闭转区并清除双语标记，向 `POST /api/update_game` 发送 `{"id":"custom_…","use_locale_emulator":false,"native_bilingual":null}`。
+
+- 省略 variant 或传 `default` 时适用。exe 与 folder_auto 先解析实际 EXE，再通过 `E:\Galgame\Tools\LocaleEmulator\LEProc.exe -run "<完整 EXE 路径>"` 启动，launch_args 使用字符串数组。程序缺失时列表显示未就绪，启动返回 HTTP 200、`ok:false`、含 LEProc.exe 路径的 message 和 `game:null`，不回退直启。
+- [LEProc 的 -run 规则](https://github.com/xupefei/Locale-Emulator/blob/master/LEProc/Program.cs)要求 EXE 旁存在独立配置。仅在实际转区启动时，若缺少 `Game.exe.le.config`，启动器以独占新建方式写入日区配置（ja-JP）。无法创建则返回失败。已有配置保持不变，其地区与非空 Parameter 优先。关闭转区不删除配置。
+- `ok:true` 代表已提交启动请求。Magpie 跟踪实际 EXE 所在目录。计时和自动备份等待对应游戏窗口与进程退出，忽略启动前已有窗口的进程。60 秒未匹配到窗口则释放运行锁并跳过计时和备份。普通转区使用原游戏 ID 和已配置的 save_dir，沿用原备份条件。
+- 通用转区不提供原文资源，不改变 `japanese_launch.ready` 或启用 MeguLit 联动。`variant:"ja"` 仍专用于已配置的独立日文副本，只调用一次 LE。
+
 ## 甜蜜女友双启动
 
 - `GET /api/games` 每个游戏增加 `japanese_launch`。禁用时返回 `{"ready":false,"reason":"…"}`。可用时附带 `exe` 文件名、独立 `save_dir`、`study_preset`。ready 表示静态条件满足，启动前还会核对清单、程序摘要、存档位置以及日区配置。
@@ -103,7 +135,7 @@ POST 请求上限 64 KiB，只接受 game_id 和非空 config。按字段合并�
 |---|---|
 | `GET /api/tools` | `{"ok":true,"megulit":{"available":true},"locale_emulator":{"available":true}}`。按固定文件路径实时检测，不执行程序。 |
 | `GET /api/games` | 每项新增 `has_native_bilingual`（true / false / null 未核实）、`needs_external_study_tool` 和 `megulit_available`。仅已确认没有内置或补丁切换的非 PSP 游戏标记为需要外部工具。 |
-| `POST /api/add_game`、`POST /api/update_game` | 字段 `native_bilingual` 为 true 时支持中日切换，false 表示无切换，null 恢复内置判断。新增默认 null，更新省略时保留原值。学习配置中的 mode 不改变此能力。 |
+| `POST /api/add_game`、`POST /api/update_game` | 用 `native_bilingual` 标记已确认的官方或补丁能力，详见通用本地启动配置。学习配置中的 mode 不改变此能力。 |
 | `POST /api/tools/megulit` | 只接受 `{}`，固定调用 `E:\Galgame\Tools\MeguLit\MeguLit.exe`，以所在目录为 cwd。返回 `{"ok":true,"message":"…"}`。已运行时复用，缺失或启动失败时 ok 为 false。传路径或参数返回 HTTP 400。 |
 | `POST /api/launch` | `{"id":"amakano_ss","variant":"ja","with_megulit":true}`。可选布尔值，默认 false。只有日文入口可用且需要外部工具时可启用。先检查游戏，再打开或复用工具，最后请求 LE。工具缺失或失败时不启动游戏，LE 启动失败时保留已开的工具。 |
 

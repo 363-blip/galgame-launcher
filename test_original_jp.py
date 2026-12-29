@@ -69,6 +69,7 @@ class LaunchTests(unittest.TestCase):
             jp.prepare(self.gid)
 
     def test_variant_and_magpie(self):
+        self.game["use_locale_emulator"] = True
         with patch.object(server.scaling, "start", return_value="") as scale:
             reply = self.post(dict(id=self.gid, variant="ja", scaling="lite", auto_backup=True))
         self.assertTrue(reply["ok"], reply)
@@ -76,6 +77,7 @@ class LaunchTests(unittest.TestCase):
                                            cwd=str(self.exe.parent))
         self.assertEqual(scale.call_args.args[0]["workdir"], str(self.exe.parent))
         self.assertEqual(server.threading.Thread.call_args.kwargs["args"][2:], (True, self.exe))
+        self.assertTrue(server.threading.Thread.call_args.kwargs["kwargs"]["japanese_copy"])
         self.assertEqual(reply["game"]["resolved_target"], str(self.exe))
         self.assertEqual(self.game["launch_target"], str(self.zh))
         self.assertNotIn("launched_variant", self.game)
@@ -170,12 +172,12 @@ class LaunchTests(unittest.TestCase):
         self.assertFalse(learning.targets(games, study_config.profiles(games, {self.gid: cfg})))
 
     def test_session_uses_child_and_separate_snapshots(self):
-        with patch.object(server, "wait_for_japanese_game", side_effect=[False, True]), \
+        with patch.object(server, "wait_for_le_game", side_effect=[False, True]), \
              patch.object(server.snapshots, "snapshot") as backup:
             proc = Mock()
-            server.track_session(proc, self.gid, True, self.exe)
+            server.track_session(proc, self.gid, True, self.exe, japanese_copy=True)
             backup.assert_not_called()
-            server.track_session(proc, self.gid, True, self.exe)
+            server.track_session(proc, self.gid, True, self.exe, japanese_copy=True)
             proc.wait.assert_not_called()
             game = backup.call_args.args[0]
             self.assertEqual(game["id"], self.gid + "_ja")
