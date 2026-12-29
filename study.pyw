@@ -45,6 +45,42 @@ for line in (HERE/"words.tsv").read_text("utf-8-sig").splitlines():
         lexicon.setdefault(kana,(kana,meaning))
 
 
+# Index only multi-character glossary entries for hover. Single characters
+# require an explicit selection to avoid fragmenting names and compounds.
+cn_index={}
+for label in reverse:
+    if len(label)>=2:
+        cn_index.setdefault(label[0],[]).append(label)
+for labels in cn_index.values():
+    labels.sort(key=len,reverse=True)
+cn_words={}
+
+
+def chinese_spans(line):
+    pos=0
+    while pos<len(line):
+        hit=next((w for w in cn_index.get(line[pos],()) if line.startswith(w,pos)),None)
+        if hit:
+            yield pos,hit
+            pos+=len(hit)
+        else:
+            pos+=1
+
+
+def show_chinese(value):
+    for tag in cn_words:
+        cn.tag_delete(tag)
+    cn_words.clear()
+    cn.delete("1.0","end")
+    if not value:return
+    cn.insert("end",value)
+    for start,word in chinese_spans(value):
+        tag=f"zh_{start}"
+        cn_words[tag]=word
+        cn.tag_add(tag,f"1.0+{start}c",f"1.0+{start+len(word)}c")
+        cn.tag_config(tag,underline=True)
+
+
 def game_window():
     # The helper may be in front; find the real game surface by its process.
     u.SetThreadDpiAwarenessContext(-4)
@@ -175,6 +211,7 @@ def hotkey():
 
 
 def dictionary_entry(word):
+    if word=="将臣" and last_game!=SENREN:return None
     known=SPEAKERS.get(last_game,{}).get(word) or lexicon.get(word)
     if known:return known
     if any(word in scope for scope in SPEAKERS.values()):
@@ -267,7 +304,7 @@ def show_lines(lines):
         b=button(tokens,word[:8],lambda t=word:lookup(t))
         b.grid(row=i//4,column=i%4,sticky="ew",padx=2,pady=2)
         b.bind("<Enter>",lambda e,t=word:lookup(t))
-    status.config(text="悬停日文或词块查词，也可选中中文看词典候选。" if lines else "请先让游戏显示完整的日文对白。")
+    status.config(text="悬停日文或词块查词，也可悬停带下划线的中文看词典候选。" if lines else "请先让游戏显示完整的日文对白。")
     if lines and not any("ぁ" <= ch <= "ヿ" for line in lines for ch in line["text"]):
         status.config(text="未检测到假名。请确认画面显示的是日语。")
     result.config(text="选中中文可查词典候选。只有点「有道日汉」才会联网。")
@@ -301,8 +338,8 @@ def display(source,lang,lines):
     heading.config(text=PROFILES[game][0]+"   /   中日学习")
     hint.config(text=PROFILES[game][2])
     stamp=datetime.now().strftime("%H:%M:%S")
-    cn.delete("1.0","end")
     if lang=="ja":
+        show_chinese("")
         jp_failed=cn_read=False
         translation.config(text="中文 · 保持同一句切到中文，再按 Alt + F7。")
         show_lines(lines)
@@ -312,7 +349,7 @@ def display(source,lang,lines):
             show_lines([])
             jp.config(text="日文 · 尚未读取")
         translation.config(text="中文   "+stamp)
-        cn.insert("end","\n".join(x["text"] for x in lines))
+        show_chinese("\n".join(x["text"] for x in lines))
         if changed:
             jp_failed=cn_read=False
         has_jp=bool(text.get("1.0","end").strip())
@@ -370,8 +407,7 @@ def present(ja,zh,origin):
     global pair_source
     layout()
     show_lines([dict(text=ja,tokens=[])])
-    cn.delete("1.0","end")
-    cn.insert("end",zh)
+    show_chinese(zh)
     pair_source=(last_source,ja,zh)
     jp.config(text="日文 · "+origin)
     translation.config(text="中文 · "+origin)
@@ -402,7 +438,7 @@ def match_read(source,lang,lines):
             jp.config(text="日文 · 暂不自动配对")
         status.config(text="短句或有多个译法，请在「对照库」核对候选。")
     elif lang=="zh" and not text.get("1.0","end").strip():
-        status.config(text="没有这句的日文原文。可选中中文查词，或在「对照库」添加原句。")
+        status.config(text="没有这句的日文原文。可悬停中文下划线查词，或在「对照库」添加原句。")
 
 
 def panel():
@@ -534,10 +570,18 @@ def hover_text(event):
             break
 
 
-def chinese_lookup(event):
-    if not cn.tag_ranges("sel"):
-        return
-    query=cn.get("sel.first","sel.last").strip()
+def chinese_lookup(event,hover=False):
+    if hover:
+        if cn.tag_ranges("sel"):return
+        tags=cn.tag_names(cn.index(f"@{event.x},{event.y}"))
+        tag=next((t for t in tags if t in cn_words),None)
+        if not tag:return
+        query=cn.get(tag+".first",tag+".last")
+        if cn_words[tag]!=query:return
+        if entry.get()==reverse[query][0] and str(result.cget("text")).startswith("词典候选"):return
+    else:
+        if not cn.tag_ranges("sel"):return
+        query=cn.get("sel.first","sel.last").strip()
     hits=reverse.get(query,[])
     if hits:
         lookup(hits[0])
@@ -572,7 +616,7 @@ def main():
         return widget
     heading=label("中日学习   /   自动匹配游戏",15,ROSE)
     hint=label("《千恋＊万花》按 J / C。其他游戏可在助手切换已配对的原句。")
-    label("按画面语言读取。悬停日文查词，选中中文看词典候选。",10,DIM)
+    label("按画面语言读取。悬停日文查词，悬停带下划线的中文看词典候选。",10,DIM)
     row=tk.Frame(root,bg=BG)
     row.pack(fill="x",pady=6)
     go=button(row,"读日文   Alt + F8",request_capture)
@@ -593,6 +637,7 @@ def main():
     cn=tk.Text(root,height=2,width=38,bg=PANEL,fg=FG,insertbackground=FG,wrap="char",font=("Microsoft YaHei UI",11),relief="flat",padx=10,pady=6)
     cn.pack(fill="both",expand=True,pady=4)
     cn.bind("<ButtonRelease-1>",chinese_lookup)
+    cn.bind("<Motion>",lambda event:chinese_lookup(event,True))
     tokens=tk.Frame(root,bg=BG)
     tokens.pack(fill="x")
     for i in range(4):tokens.columnconfigure(i,weight=1,uniform="token")

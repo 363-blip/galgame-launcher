@@ -149,3 +149,21 @@ class Study25(unittest.TestCase):
                 env['display'](source,'zh',line(SAMPLE[1]))
                 self.assertIn('仍可',fake['status'].config.call_args.kwargs['text'])
                 self.assertIsNone(env['pair_source'])
+
+
+    def test_chinese_glossary_hover_without_japanese_line(self):
+        import runpy
+        env=runpy.run_path(str(ROOT/'study.pyw'))['chinese_lookup'].__globals__
+        fake={k:Mock() for k in 'cn entry result lookup'.split()}
+        with patch.dict(env,fake):
+            self.assertIn((2,'图书馆'),list(env['chinese_spans']('今天图书馆开放。')))
+            env['show_chinese']('前辈')
+            cn=fake['cn']
+            cn.tag_ranges.return_value=()
+            cn.tag_names.return_value=('zh_0',)
+            cn.get.return_value='前辈'
+            env['chinese_lookup'](Mock(),True)
+            fake['lookup'].assert_called_once_with('先輩')
+            self.assertIn('非原文',fake['result'].config.call_args.kwargs['text'])
+            env['show_chinese']('')
+            self.assertFalse(env['cn_words'])
