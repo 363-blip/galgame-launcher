@@ -1,0 +1,87 @@
+"""No UI, network, game process, input, or live DB writes."""
+from pathlib import Path
+import json
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import patch, Mock
+
+import pairs
+import readings
+import learning
+import server
+
+ROOT = Path(__file__).resolve().parent
+IDS = ('amakano_1','amakano_1_plus','amakano_ss','amakano_ss_plus','amakano_2',
+       'amakano_2_plus','summer_pockets_rb','steam_1144400','steam_1277930',
+       'steam_1829980','steam_2458530','steam_1230140','steam_1388880')
+GAMES = [g for g in json.loads((ROOT/'games.json').read_text('utf-8-sig')) if g['id'] in IDS]
+SAMPLE = ('今日は図書館に行きます。','今天要去图书馆。')
+
+
+class Study25(unittest.TestCase):
+    def setUp(self):
+        self.db = Path(self.enterContext(tempfile.TemporaryDirectory()))/'pairs.db'
+
+    def test_scope_and_keys(self):
+        self.assertEqual({g['id'] for g in GAMES},set(IDS))
+        for i,gid in enumerate(IDS):
+            self.assertIsNone(pairs.lookup(gid,'zh',SAMPLE[1],self.db)[0])
+            self.assertEqual(pairs.save(gid,[SAMPLE,SAMPLE],self.db),1)
+            self.assertEqual(pairs.lookup(gid,'ja','「今日は図書館に\n行きます。」',self.db),(SAMPLE,'exact'))
+            self.assertEqual(pairs.lookup(gid,'zh',SAMPLE[1],self.db),(SAMPLE,'exact'))
+            self.assertIsNone(pairs.lookup(gid,'zh','今天要去图书',self.db)[0])
+            self.assertEqual(pairs.remove(gid,*SAMPLE,self.db),1)
+
+    def test_ambiguity(self):
+        pairs.save(IDS[0],[SAMPLE,('今日は図書館に行くよ。',SAMPLE[1]),('はい','是的')],self.db)
+        self.assertEqual(pairs.lookup(IDS[0],'zh',SAMPLE[1],self.db),(None,'ambiguous'))
+        self.assertEqual(len(pairs.candidates(IDS[0],'zh',SAMPLE[1],self.db)),2)
+        self.assertEqual(pairs.lookup(IDS[0],'zh','是的',self.db),(None,'short'))
+
+    def test_import_atomic(self):
+        f=self.db.with_suffix('.tsv')
+        doc='ja\tzh\n'+'\t'.join(SAMPLE)+'\n'
+        f.write_text(doc+'坏行\n','utf-8-sig')
+        with self.assertRaises(ValueError):
+            pairs.import_file(IDS[0],f,self.db)
+        self.assertIsNone(pairs.lookup(IDS[0],'ja',SAMPLE[0],self.db)[0])
+        f.write_text(doc,'utf-8-sig')
+        self.assertEqual(pairs.import_file(IDS[0],f,self.db),1)
+        with self.assertRaises(ValueError):
+            pairs.validate('这句同样是中文','这句也是中文')
+
+    def test_reading_fallback(self):
+        self.assertFalse(readings.Readings([]).parse('試験'))
+        d=self.db.parent/'dic'
+        d.mkdir()
+        (d/'sys.dic').write_bytes(b'broken')
+        bad=readings.Readings([dict(id='amakano_2',workdir=str(d.parent))])
+        self.assertFalse(bad.parse('試験'))
+
+    def test_local_lexicon(self):
+        d=readings.Readings(GAMES)
+        if not any((p/'sys.dic').exists() for p in d.paths):
+            self.skipTest('optional dictionary absent')
+        parts=d.parse('図書館でご飯を食べた。')
+        self.assertTrue(any(x[1:3]==('図書館','としょかん') for x in parts))
+        self.assertTrue(any(x[3]=='食べる' for x in parts))
+
+    def test_launch_with_damaged_study(self):
+        # Mock every effect, including shell launches, tracking and library updates.
+        for game in GAMES:
+            gid=game['id']
+            with self.subTest(game=gid), patch.multiple(server,
+                    PROFILES={gid:()},load_games=Mock(return_value=[dict(game)]),save_games=Mock(),
+                    COOLDOWN={},ACTIVE=set(),_enum_visible_windows=Mock(return_value=[]),
+                    user32=Mock(),bring_new_window_to_front=Mock(),
+                    spawn_foreground=Mock(),threading=Mock()), patch.object(server.os,'startfile') as steam:
+                ok,msg,_=server._launch(gid,False,False)
+                self.assertTrue(ok,msg)
+                if game['launch_type']=='steam':
+                    steam.assert_called_once_with('steam://rungameid/'+str(game['launch_target']))
+                    server.spawn_foreground.assert_not_called()
+                else:
+                    server.spawn_foreground.assert_called_once_with(
+                        [game['launch_target']]+list(game.get('launch_args') or []),cwd=game['workdir'])
+                    steam.assert_not_called()

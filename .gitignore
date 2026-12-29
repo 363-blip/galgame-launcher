@@ -7,3 +7,4 @@ heroes/
 backups/
 *.log
 vocabulary.sqlite3*
+study-pairs.sqlite3*
