@@ -1201,3 +1201,40 @@ html[data-theme="nixie"] { --shade:26,17,12 }
 .sg-title { font-weight: 600; font-size: 13px; margin-bottom: 8px; }
 .sg-row { display: flex; align-items: center; gap: 10px; font-size: 12.5px; margin-bottom: 6px; }
 .sg-row kbd { min-width: 68px; text-align: center; padding: 2px 7px; border-radius: 6px; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.18); font-family: Consolas, monospace; font-size: 11.5px; }
+
+/* ===== V3.1 Original JP Dual-Launch & MeguLit Shortcuts ===== */
+.btn-jp {
+  border-color: rgba(92, 225, 230, 0.45);
+  background: linear-gradient(135deg, rgba(92, 225, 230, 0.22), rgba(167, 139, 250, 0.22));
+}
+.btn-jp:hover {
+  border-color: rgba(92, 225, 230, 0.8);
+  background: linear-gradient(135deg, rgba(92, 225, 230, 0.32), rgba(167, 139, 250, 0.32));
+}
+.btn-jp-subtle {
+  border-color: rgba(92, 225, 230, 0.3);
+}
+.btn-megulit {
+  border-color: rgba(255, 196, 107, 0.42);
+  background: rgba(255, 196, 107, 0.12);
+}
+.btn-megulit:hover {
+  border-color: rgba(255, 196, 107, 0.75);
+  background: rgba(255, 196, 107, 0.22);
+}
+.badge.jp-badge {
+  border-color: rgba(92, 225, 230, 0.48);
+  background: rgba(92, 225, 230, 0.16);
+  color: var(--accent-2);
+}
+.quick-play-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.quick-play-jp {
+  background: linear-gradient(135deg, rgba(92, 225, 230, 0.88), rgba(139, 92, 246, 0.88)) !important;
+  padding-inline: 10px !important;
+}

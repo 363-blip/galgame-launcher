@@ -386,6 +386,8 @@ function renderSpotlight(g) {
         <button class="btn btn-primary btn-start-big" onclick="launchGame('${g.id}')">
           ${g.ready ? (g.last_played ? "▶  继续游玩" : "▶  启动游戏") : "📂 打开目录"}
         </button>
+        ${g.japanese_launch?.ready ? `<button class="btn btn-jp" onclick="launchGameVariant('${g.id}','ja',${Boolean(g.needs_external_study_tool && g.megulit_available)},event)" title="${g.needs_external_study_tool && g.megulit_available ? "以 Locale Emulator 日区启动原版日文并联动 MeguLit" : "以 Locale Emulator 日区启动原版日文"}">${g.needs_external_study_tool && g.megulit_available ? "🇯🇵 日文 + MeguLit" : "🇯🇵 原版日文"}</button>` : ""}
+        ${g.needs_external_study_tool && g.megulit_available ? `<button class="btn btn-megulit" onclick="openMeguLit(event)" title="无官方中日切换游戏快捷打开 MeguLit（LunaHook 注音/查词/翻译）">📖 MeguLit</button>` : ""}
         <button class="btn" onclick="directory('${g.id}',false)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z M3 10h18"/></svg>游戏目录</button>
         <button class="btn" onclick="directory('${g.id}',true)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h13l3 3v13H4Z M8 4v6h8V4 M8 20v-6h8v6"/></svg>存档目录</button>
         <button class="btn" onclick="openDetail('${g.id}')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>查看详情</button>
@@ -540,7 +542,10 @@ function renderGrid() {
         </div>
         <div class="card-hover-actions">
           ${g.launch_type==="steam" ? "" : `<span class="mini-time">累计游玩 · ${playTime(g)}</span>`}
-          <button class="quick-play" onclick="launchGame('${g.id}', event)">${g.running ? "运行中" : g.ready ? "▶ 启动" : "📂 打开目录"}</button>
+          <div class="quick-play-row">
+            <button class="quick-play" onclick="launchGame('${g.id}', event)">${g.running ? "运行中" : g.ready ? "▶ 启动" : "📂 打开目录"}</button>
+            ${g.japanese_launch?.ready ? `<button class="quick-play quick-play-jp" onclick="launchGameVariant('${g.id}','ja',${Boolean(g.needs_external_study_tool && g.megulit_available)},event)" title="${g.needs_external_study_tool && g.megulit_available ? "原版日文 + 联动 MeguLit" : "原版日文启动"}">🇯🇵 日文</button>` : ""}
+          </div>
         </div>
         <div class="card-badges">
           <span class="badge ${badgeClass(g)}">${escapeHtml(bText)}</span>
@@ -559,15 +564,25 @@ function renderGrid() {
 }
 
 async function launchGame(id, ev) {
+  return launchGameVariant(id, "default", false, ev);
+}
+
+async function launchGameVariant(id, variant = "default", withMegulit = false, ev = null) {
   if (ev) ev.stopPropagation();
   clearTimeout(clickTimer);
   const game = allGames.find(x=>x.id===id);
-  if (!game?.ready) return directory(id,false);
+  if (variant === "default" && !game?.ready) return directory(id,false);
+  if (variant === "ja" && !game?.japanese_launch?.ready) {
+    return toast(game?.japanese_launch?.reason || "当前游戏未就绪原版日文入口");
+  }
   if (busy.has(id)) return;
   busy.add(id);
-  const res = await api("/api/launch", { id, minimize_launcher: minimizeOnLaunch, scaling: $("scaleMode").value, auto_backup: $("autoBackup").checked });
+  const payload = { id, minimize_launcher: minimizeOnLaunch, scaling: $("scaleMode").value, auto_backup: $("autoBackup").checked };
+  if (variant && variant !== "default") payload.variant = variant;
+  if (withMegulit) payload.with_megulit = true;
+  const res = await api("/api/launch", payload);
   busy.delete(id);
-  toast(res.message || (res.ok ? "已启动" : "启动失败"));
+  toast(res.message || (res.ok ? "已启动" : "启动失败"), 4000);
   if (res.game) {
     const idx = allGames.findIndex(x => x.id === id);
     if (idx >= 0) allGames[idx] = res.game;
@@ -578,6 +593,12 @@ async function launchGame(id, ev) {
       openDetail(id);
     }
   }
+}
+
+async function openMeguLit(ev = null) {
+  if (ev) ev.stopPropagation();
+  const res = await api("/api/tools/megulit", {});
+  toast(res.message || (res.ok ? "已启动 MeguLit" : "启动 MeguLit 失败"), 4000);
 }
 
 async function cycleStatus(id, ev) {
@@ -646,6 +667,7 @@ function openDetail(id) {
 
           <span class="badge">${escapeHtml(g.series)}</span>
           <span class="badge ${g.ready ? "pc" : "warn"}">${escapeHtml(g.ready_label)}</span>
+          ${g.japanese_launch?.ready ? `<span class="badge jp-badge">日文双启动</span>` : ""}
         </div>
 
         ${g.study_hint ? '<div class="study-info"><button class="btn btn-sm" onclick="openStudy()">中日学习</button><span>'+escapeHtml(g.study_hint)+'</span></div>' : ""}
@@ -653,6 +675,9 @@ function openDetail(id) {
           <button class="btn btn-primary btn-launch" onclick="launchGame('${g.id}')">
             ${g.ready ? "▶ 启动游戏" : "📂 打开目录"}
           </button>
+          ${g.japanese_launch?.ready && g.needs_external_study_tool && g.megulit_available ? `<button class="btn btn-jp" onclick="launchGameVariant('${g.id}','ja',true,event)" title="通过 Locale Emulator 日区启动原版日文并同时打开 MeguLit">🇯🇵 日文 + MeguLit</button>` : ""}
+          ${g.japanese_launch?.ready ? `<button class="btn btn-jp-subtle" onclick="launchGameVariant('${g.id}','ja',false,event)" title="通过 Locale Emulator 日区启动独立原版日文副本">${g.needs_external_study_tool && g.megulit_available ? "🇯🇵 仅原版日文" : "🇯🇵 原版日文启动"}</button>` : ""}
+          ${g.needs_external_study_tool && g.megulit_available ? `<button class="btn btn-megulit" onclick="openMeguLit(event)" title="无官方中日切换游戏快捷打开 MeguLit">📖 快捷打开 MeguLit</button>` : ""}
           <button class="btn" onclick="directory('${g.id}',false)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z M3 10h18"/></svg>游戏目录</button>
           <button class="btn" onclick="directory('${g.id}',true)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h13l3 3v13H4Z M8 4v6h8V4 M8 20v-6h8v6"/></svg>存档目录</button>
         </div>
