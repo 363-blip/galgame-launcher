@@ -67,3 +67,33 @@ class Reader(unittest.TestCase):
                       (32,b'\x81'),(48,b'pcm 0 end 90'),(32,b'xyz')])
         self.assertEqual(list(cs.dialogue('s',data,'cp932',stats)),[cs.Dialogue('s',6,'','xyz')])
         self.assertEqual((stats['bad_encoding'],stats['multiple_pcm']), (1,1))
+
+
+class Preflight(unittest.TestCase):
+    def test_structured_anchor_priority_and_missing_original(self):
+        row = cs.Dialogue
+        zh = [row('s',3,'v1','今天天气很好'), row('s',4,'','明天也去')]
+        ja = [row('s',4,'','明日も行こう'), row('a',10,'V1','今日はいい天気です')]
+        report = cs.preview('demo', ja, zh)
+        self.assertEqual(report['by_method'], {'scene_line':1,'voice':1})
+        self.assertEqual(report['inserted'],0)
+        self.assertEqual(cs.preview('demo',[],zh)['reasons'],{'missing_ja':2})
+        self.assertIsNone(cs.preview('demo',[],[]))
+        self.assertEqual(cs.preview('demo', ja, zh+zh)['matched'],0)
+        self.assertEqual(cs.preview('demo', ja, [row('',4,'','明天也去')])['matched'],0)
+        self.assertEqual(cs.preview('demo', ja, [row('s',4,'','[山/やま]在这里')])['matched'],0)
+
+    def test_only_explicit_original_and_highest_patch(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            jp = root/'scene.int'
+            jp.write_bytes(kif(b's.cst',scene([(32,'おはようございます'.encode('cp932'))])))
+            for name in ('UPDATE08.int','UPDATE09.int'):
+                (root/name).write_bytes(kif(b's.cst',scene([(32,'大家早上好'.encode('gbk'))])))
+            self.assertEqual(cs.audit('amakano_ss',root)['preview']['matched'],0)
+            result = cs.audit('amakano_ss',root,verified_ja=jp)
+            self.assertEqual(result['stats']['shadowed_scripts'],1)
+            self.assertEqual(result['preview']['matched'],1)
+            with self.assertRaises(ValueError):
+                cs.audit('amakano_ss',root,verified_ja=root/'UPDATE09.int')
+            self.assertEqual(len(list(root.iterdir())),3)
