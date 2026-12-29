@@ -97,3 +97,87 @@ class Preflight(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cs.audit('amakano_ss',root,verified_ja=root/'UPDATE09.int')
             self.assertEqual(len(list(root.iterdir())),3)
+
+
+class LocalSamples(unittest.TestCase):
+    """Read local plaintext samples only. No game, GUI, keyboard or production DB."""
+    def sample(self, game, voice):
+        from contextlib import closing
+        folder = cs.games().get(game)
+        if not folder or not (folder/cs.PATCHES[game][0]).is_file():
+            self.skipTest('Local translation unavailable')
+        with closing(cs.patch_dialogue(folder, cs.PATCHES[game], Counter())) as rows:
+            return next(r for r in rows if r.voice == voice)
+
+    def test_real_patch_voice_line(self):
+        cases = [
+            ('amakano_1','A_01_common_04_001','01_common_04',52,'辛苦'),
+            ('amakano_1_plus','C_day_koh_015','eventday_k_1106',77,'今天'),
+            ('amakano_ss','D_s01_01_032','01_s01_01',1198,'雪国'),
+            ('amakano_ss_plus','B_sys_135','eventday_K_0811',94,'山之日'),
+            ('amakano_2_plus','AA_01_YU02_005','',205,'今天'),
+        ]
+        for game,voice,scene_id,number,word in cases:
+            with self.subTest(game=game):
+                record = self.sample(game,voice)
+                self.assertEqual((record.scene,record.line),(scene_id,number))
+                self.assertIn(word,record.text)
+                self.assertEqual(cs.preview(game, [], [record])['matched'],0)
+
+    def test_real_hover_and_unpaired_switch(self):
+        import pairs
+        import runpy
+        from unittest.mock import Mock, patch
+        r = self.sample('amakano_ss','B_s01_02_012')
+        env = runpy.run_path(str(Path(cs.__file__).with_name('study.pyw')))['display'].__globals__
+        fake = {k:Mock() for k in 'jp cn translation status text tokens result entry heading hint root button lookup'.split()}
+        fake['tokens'].winfo_children.return_value = []
+        fake['text'].get.return_value = ''
+        fake['cn'].get.return_value = r.text
+        source = ('amakano_ss',10,1)
+        lookup = pairs.lookup
+        with TemporaryDirectory() as tmp, patch.dict(env, fake), patch.object(
+                pairs,'lookup',lambda *args:lookup(*args,Path(tmp)/'empty.db')):
+            env['display'](source,'zh',[dict(text=r.text,tokens=[])])
+            env['switch_view']()
+            self.assertIsNone(env['pair_source'])
+            self.assertIn('未找到',fake['status'].config.call_args.kwargs['text'])
+            self.assertIn((r.text.index('前辈'),'前辈'), list(env['chinese_spans'](r.text)))
+            self.assertIn('前辈',env['cn_words'].values())
+            self.assertFalse(list(Path(tmp).iterdir()))
+
+            tag = next(t for t,w in env['cn_words'].items() if w == '前辈')
+            fake['cn'].tag_ranges.return_value = ()
+            fake['cn'].tag_names.return_value = (tag,)
+            fake['cn'].get.return_value = '前辈'
+            env['chinese_lookup'](Mock(),True)
+            fake['lookup'].assert_called_once_with('先輩')
+            self.assertIn('非原文',fake['result'].config.call_args.kwargs['text'])
+
+    def test_synthetic_cst_to_switch_handler(self):
+        import pairs
+        import importer
+        import runpy
+        from unittest.mock import Mock, patch
+        report = importer.Report()
+        def rows(line, codec):
+            raw = scene([(48,b'pcm A_scene_001'),(32,line.encode(codec))])
+            return list(cs.candidates(cs.dialogue('test',raw,codec,Counter())))
+        ja, zh = '明日も図書館に行きます','明天也要去图书馆'
+        importer.align(rows(ja,'cp932'),rows(zh,'gbk'),report)
+        source = ('amakano_1',10,1)
+        env = runpy.run_path(str(Path(cs.__file__).with_name('study.pyw')))['display'].__globals__
+        fake = {k:Mock() for k in 'jp cn translation status text tokens result entry heading hint root button'.split()}
+        fake['tokens'].winfo_children.return_value = []
+        fake['text'].get.return_value = ja
+        fake['cn'].get.return_value = zh
+        lookup = pairs.lookup
+        with TemporaryDirectory() as tmp, patch.dict(env, fake), patch.object(
+                pairs,'lookup',lambda *args:lookup(*args,db)):
+            db = Path(tmp)/'test.sqlite3'
+            self.assertEqual(report.finish(source[0],False,db)['inserted'],1)
+            env['display'](source,'zh',[dict(text=zh,tokens=[])])
+            self.assertEqual(env['pair_source'],(source,ja,zh))
+            for mode in (1,2,0):
+                env['switch_view']()
+                self.assertEqual(env['view_mode'],mode)
