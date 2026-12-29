@@ -1,6 +1,7 @@
 """Offline tests only. No real windows, shortcuts, game launches or screen capture."""
 import json
 from pathlib import Path
+from itertools import product
 import runpy
 import tempfile
 import unittest
@@ -73,6 +74,94 @@ class LearningTests(unittest.TestCase):
     def frame(self,word,lang,gid=SENREN):
         source,lines=self.read(word,lang,gid)
         return source,lang,lines
+
+    def test_speaker_ocr(self):
+        samples = (
+            ("【母・都5】", "【母・都子】", ["母","都子"]),
+            ("【母・都子】", "【母・都子】", ["母","都子"]),
+            ("〔母親･都５〕", "【母親･都子】", ["母親","都子"]),
+            ("[母都5]", "【母・都子】", ["母","都子"]),
+            ("【汚乃】", "【芳乃】", ["芳乃"]),
+            ("【茉5】", "【茉子】", ["茉子"]),
+            ("【将臣】", "【将臣】", ["将臣"]),
+        )
+        for raw,expected,tokens in samples:
+            with self.subTest(raw=raw):
+                lines=self.read(raw+"\t母\t都\t5\n「5時だよ」\t5\t時\tだ\tよ")[1]
+                self.assertEqual(lines[0],dict(text=expected,tokens=tokens))
+                self.assertEqual(lines[1]["text"],"「5時だよ」")
+                self.assertIn("5",lines[1]["tokens"])
+        cn=self.read("（母亲·都5〕\n「已经5点了」","zh")[1]
+        self.assertEqual(cn[0],dict(text="【母亲·都子】",tokens=[]))
+        self.assertEqual(cn[1]["text"],"「已经5点了」")
+
+    def test_speaker_is_not_applied_to_dialogue(self):
+        for sample in ("【学生5】","「都5」","都5","（都5）","【都5】号线","【母・芳乃】"):
+            with self.subTest(sample=sample):
+                self.assertEqual(self.read(sample)[1][0]["text"],sample)
+        self.assertEqual(self.read("【将臣】\n【都5】")[1][1]["text"],"【都5】")
+        for game in set(PROFILES)-{SENREN}:
+            self.assertEqual(self.read("【母・都5】",gid=game)[1][0]["text"],"【母・都5】")
+
+    def test_merged_header_keeps_dialogue(self):
+        lines=self.read("【母・都5】「今日は晴れ」\t母\t都\t5\t今日\tは\t晴れ")[1]
+        self.assertEqual(lines[0]["tokens"],["母","都子"])
+        self.assertEqual(lines[1]["text"],"「今日は晴れ」")
+        self.assertNotIn("5",lines[1]["tokens"])
+        self.assertIn("晴れ",lines[1]["tokens"])
+
+    def test_name_lookup_and_favorite(self):
+        fake={n:Mock() for n in "text entry status result".split()}
+        fake["entry"].get.return_value="都子"
+        fake["text"].get.return_value="【母・都子】\n「おはよう」"
+        save=Mock(return_value=True)
+        with patch.dict(self.env,**fake,last_game=SENREN,remember=save):
+            self.env["lookup"]("都子")
+            explanation=fake["result"].config.call_args.kwargs["text"]
+            self.assertIn("母亲",explanation)
+            self.assertNotIn("〔〕",explanation)
+            self.env["star"]()
+            self.assertEqual(save.call_args.args[0],"都子")
+            self.assertIn("母亲",save.call_args.args[2])
+            self.assertEqual(self.env["dictionary_entry"]("茉子")[0],"まこ")
+            self.env["last_game"]="steam_1277930"
+            self.assertIsNone(self.env["dictionary_entry"]("都子"))
+
+    def test_pair_hint_priority(self):
+        for same,has_text,failed,again in product((True,False),repeat=4):
+            with self.subTest(same=same,has_text=has_text,failed=failed,again=again):
+                hint=self.env["pair_hint"](same,has_text,failed,again)
+                expected=("仅显示中文" if not (same and has_text) else
+                          "未更新" if failed else "上一句" if again else "同一句")
+                self.assertIn(expected,hint)
+
+    def test_pair_warnings_and_reset(self):
+        fake={n:Mock() for n in "jp cn translation status text tokens result entry heading hint".split()}
+        fake["tokens"].winfo_children.return_value=[]
+        fake["text"].get.return_value="今日は"
+        def status():
+            return fake["status"].config.call_args.kwargs["text"]
+        with patch.dict(self.env,**fake,button=Mock()):
+            show=self.env["display"]
+            fail=self.env["failed"]
+            ja=self.frame("今日は","ja")
+            zh=self.frame("今天","zh")
+            show(*ja)
+            fail("中文失败","zh")
+            show(*zh)
+            self.assertIn("同一句",status())
+            show(*zh)
+            self.assertIn("上一句",status())
+            show(*ja)
+            fail("日文失败","ja")
+            self.assertIn("未更新",fake["jp"].config.call_args.kwargs["text"])
+            show(*zh)
+            self.assertIn("未更新",status())
+            show(*ja)
+            show(*zh)
+            self.assertIn("同一句",status())
+            show(*self.frame("另一款游戏","zh","summer_pockets_rb"))
+            self.assertIn("仅显示中文",status())
 
     def test_filter(self):
         user=Mock()

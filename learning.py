@@ -1,5 +1,6 @@
 """Game-specific window matching and offline vocabulary."""
 from pathlib import Path
+import re
 import sqlite3
 from datetime import datetime
 
@@ -22,6 +23,52 @@ PROFILES = {
     "summer_pockets_rb": ("Summer Pockets RB", "SiglusEngine.exe", "当前为 Scene.chs 汉化版。只读当前画面，未确认配套日文。"),
     "amagami_psp": ("圣诞之吻 PSP", "PPSSPPWindows.exe", "只读 ULJS00339 运行画面。当前镜像是否保留日文尚未确认。"),
 }
+
+
+# Names are scoped to one game. A blank reading means it hasn't been verified.
+SPEAKERS = {
+    SENREN: {
+        "将臣": ("まさおみ", "有地将臣，主人公"),
+        "都子": ("", "人名，将臣的母亲"),
+        "芳乃": ("よしの", "人名，朝武芳乃"),
+        "茉子": ("まこ", "人名，常陸茉子"),
+        "小春": ("こはる", "人名，鞍馬小春"),
+        "芦花": ("ろか", "人名，馬庭芦花"),
+        "ムラサメ": ("むらさめ", "人名，丛雨"),
+        "レナ": ("れな", "人名，蕾娜"),
+    }
+}
+# Explicit confusions only. Never fuzzy-match arbitrary words or dialogue.
+_NAME_ALIASES = {
+    SENREN: {
+        "都5": "都子", "都５": "都子", "都孑": "都子",
+        "茉5": "茉子", "茉５": "茉子", "茉孑": "茉子",
+        "苿子": "茉子", "芳ノ": "芳乃", "汚乃": "芳乃",
+    }
+}
+_HEADER = re.compile(r"^([【〔\[［〖（])([^】〕\]］〗\r\n]{1,24})([】〕\]］〗])(?=$|[「『“])")
+_ROLE = re.compile(r"^(母親|母亲|母)([・·･•．.、:：]?)(.+)$")
+
+
+def speaker_header(game, value):
+    """Return a corrected first-line header and its tokens, or None."""
+    names = SPEAKERS.get(game)
+    if not names:
+        return None
+    header = _HEADER.match(value)
+    if not header:
+        return None
+    raw = header.group(2)
+    name = "".join(raw.split())
+    role = _ROLE.fullmatch(name)
+    if role:
+        name = role.group(3)
+    name = _NAME_ALIASES.get(game, {}).get(name, name)
+    if name not in names or (role and name != "都子"):
+        return None
+    prefix = role.group(1) + (role.group(2) or "・") if role else ""
+    tokens = [role.group(1), name] if role else [name]
+    return f"【{prefix}{name}】", tokens, value[header.end():]
 
 
 def targets(games):

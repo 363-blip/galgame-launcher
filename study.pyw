@@ -2,7 +2,7 @@
 import ctypes as c
 from ctypes import wintypes as w
 from pathlib import Path
-from learning import PROFILES, SENREN, targets, remember, vocabulary
+from learning import PROFILES, SENREN, SPEAKERS, targets, remember, speaker_header, vocabulary
 import json
 from datetime import datetime
 import sqlite3
@@ -18,6 +18,8 @@ HERE=Path(__file__).resolve().parent
 TARGETS=targets(json.loads((HERE/"games.json").read_text("utf-8-sig")))
 last_game=None
 last_source=None
+jp_failed=False
+cn_read=False
 u.GetWindowTextW.argtypes=[w.HWND,w.LPWSTR,c.c_int]
 BG="#17172a"
 PANEL="#292943"
@@ -78,6 +80,14 @@ def recognize(lang="ja",wide=False):
     lines=[]
     for line in out.splitlines():
         value,*parts=line.split("\t")
+        speaker=speaker_header(game,value) if not lines else None
+        if speaker:
+            header,names,value=speaker
+            lines.append(dict(text=header,tokens=names if lang=="ja" else []))
+            if not value:
+                continue
+            # OCR may combine the header and dialogue. Drop the old name fragments.
+            parts=[word for word in parts if word in value]
         if lang=="zh":
             lines.append(dict(text=value,tokens=[]))
             continue
@@ -99,12 +109,17 @@ def capture(lang,wide):
         source,lines=recognize(lang,wide)
         root.after(0,display,source,lang,lines)
     except subprocess.TimeoutExpired:
-        root.after(0,failed,"读取超时，请等台词显示完整后重试。")
+        root.after(0,failed,"读取超时，请等台词显示完整后重试。",lang)
     except Exception as exc:
-        root.after(0,failed,str(exc)[:140])
+        root.after(0,failed,str(exc)[:140],lang)
 
 
-def failed(message):
+def failed(message,lang="ja"):
+    global jp_failed
+    if lang=="ja":
+        jp_failed=True
+        if text.get("1.0","end").strip():
+            jp.config(text="日文 · 未更新，本栏为上次结果")
     busy.clear()
     status.config(text=message)
     result.config(text="识别失败，已有内容没有更新。")
@@ -144,9 +159,13 @@ def hotkey():
             u.UnregisterHotKey(None,key)
 
 
+def dictionary_entry(word):
+    return SPEAKERS.get(last_game,{}).get(word) or lexicon.get(word)
+
+
 def star():
     word=entry.get().strip()
-    kana,meaning=lexicon.get(word,("",""))
+    kana,meaning=dictionary_entry(word) or ("","")
     try:
         saved=remember(word,kana,meaning,text.get("1.0","end").strip(),PROFILES[last_game][0] if last_game else "")
         status.config(text=word+(" · 已收藏" if saved else " · 已在生词本中"))
@@ -178,9 +197,10 @@ def lookup(word):
     if not word:return
     entry.delete(0,"end")
     entry.insert(0,word)
-    item=lexicon.get(word)
+    item=dictionary_entry(word)
     if item:
-        result.config(text=word+"   〔"+item[0]+"〕\n"+item[1])
+        reading="   〔"+item[0]+"〕" if item[0] else ""
+        result.config(text=word+reading+"\n"+item[1])
     else:
         result.config(text="本地小词表未收录，可选中更短的词或点「有道日汉」。")
 
@@ -211,8 +231,18 @@ def show_lines(lines):
     result.config(text="仅点击「有道日汉」时向有道发送输入框中的词。")
 
 
+def pair_hint(same_source,has_japanese,last_japanese_failed,chinese_already_read):
+    if not same_source or not has_japanese:
+        return "仅显示中文。请先读日文，再读同句中文。"
+    if last_japanese_failed:
+        return "日文未更新，请按 Alt + F8 重读。"
+    if chinese_already_read:
+        return "日文可能是上一句，请按 Alt + F8 重读。"
+    return "请确认中日文是否为同一句。"
+
+
 def display(source,lang,lines):
-    global last_game,last_source
+    global last_game,last_source,jp_failed,cn_read
     busy.clear()
     game=source[0]
     changed=source!=last_source
@@ -223,6 +253,7 @@ def display(source,lang,lines):
     stamp=datetime.now().strftime("%H:%M:%S")
     cn.delete("1.0","end")
     if lang=="ja":
+        jp_failed=cn_read=False
         translation.config(text="中文 · 保持同一句切到中文，再按 Alt + F7。")
         show_lines(lines)
         jp.config(text="日文   "+stamp)
@@ -232,7 +263,13 @@ def display(source,lang,lines):
             jp.config(text="日文 · 尚未读取")
         translation.config(text="中文   "+stamp)
         cn.insert("end","\n".join(x["text"] for x in lines))
-        status.config(text="两次读取独立，请确认游戏没有推进到下一句。")
+        if changed:
+            jp_failed=cn_read=False
+        has_jp=bool(text.get("1.0","end").strip())
+        if has_jp and (jp_failed or cn_read):
+            jp.config(text="日文 · 未更新" if jp_failed else "日文 · 可能是上一句")
+        status.config(text=pair_hint(not changed,has_jp,jp_failed,cn_read))
+        cn_read=True
     # Keep the game focused, including when the helper is minimized.
 
 
