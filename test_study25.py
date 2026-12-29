@@ -167,3 +167,24 @@ class Study25(unittest.TestCase):
             self.assertIn('非原文',fake['result'].config.call_args.kwargs['text'])
             env['show_chinese']('')
             self.assertFalse(env['cn_words'])
+
+
+    def test_recheck_after_correcting_ocr(self):
+        import runpy
+        env=runpy.run_path(str(ROOT/'study.pyw'))['display'].__globals__
+        fake={k:Mock() for k in 'jp cn translation status text tokens result entry heading hint root button'.split()}
+        fake['tokens'].winfo_children.return_value=[]
+        fake['text'].get.return_value=''
+        fake['cn'].get.return_value='【同学】'+SAMPLE[1]
+        source=(IDS[0],10,1)
+        pairs.save(IDS[0],[SAMPLE],self.db)
+        find=pairs.lookup
+        with patch.dict(env,fake),patch.object(pairs,'lookup',lambda *args:find(*args,self.db)),patch('subprocess.run') as run:
+            env['display'](source,'zh',[dict(text=SAMPLE[1].replace('馆','诓'),tokens=[])])
+            self.assertIsNone(env['pair_source'])
+            env['switch_view']()
+            self.assertEqual(env['pair_source'],(source,*SAMPLE))
+            env['failed']('未读取','zh')
+            env['switch_view']()
+            self.assertIsNone(env['pair_source'])
+            run.assert_not_called()

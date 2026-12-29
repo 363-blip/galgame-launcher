@@ -388,12 +388,22 @@ def layout(mode=0):
 def switch_view():
     if busy.is_set():
         return
-    if not pair_source or pair_source[0]!=last_source:
-        status.config(text="请先读取有本地对照的句子，或点「对照库」确认两栏。")
-        return
-    if pair_source[1:] != contents():
+    if not pair_source or pair_source[0]!=last_source or pair_source[1:]!=contents():
         layout()
-        status.config(text="文字已变化，请重新确认两栏。")
+        if not current_read or current_read[0]!=last_source or last_game=="amagami_psp":
+            status.config(text="请先按画面语言读取对白。")
+            return
+        _,lang,original,_=current_read
+        ja,zh=contents()
+        body=dialogue_body(ja if lang=="ja" else zh)
+        if pair_source and body==original:
+            status.config(text="另一栏已修改。请点「对照库」核对，或重新读取。")
+            return
+        if not body:
+            status.config(text="请先补全对白。")
+            return
+        # Recheck the edited source column only. A failed read has no source.
+        match_read(last_source,lang,[dict(text=body,tokens=[])],edited=True)
         return
     layout((view_mode+1)%3)
     status.config(text="上次读取 · "+("双语","仅日文","仅中文")[view_mode]+" · Alt + F6 切换助手显示")
@@ -414,14 +424,18 @@ def present(ja,zh,origin):
     status.config(text="已显示本地对照 · Alt + F6 切换日文、中文、双语。")
 
 
-def match_read(source,lang,lines):
+def dialogue_body(raw):
+    return re.sub(r"^[【〔\[［〖][^】〕\]］〗\n]{1,24}[】〕\]］〗]\s*","",raw).strip()
+
+
+def match_read(source,lang,lines,edited=False):
     global pair_source,current_read,pair_epoch
     pair_epoch+=1
     pair_source=None
     layout()
     raw="\n".join(x["text"] for x in lines)
     # Remove only an explicit single leading speaker label.
-    body=re.sub(r"^[【〔\[［〖][^】〕\]］〗\n]{1,24}[】〕\]］〗]\s*","",raw)
+    body=dialogue_body(raw)
     current_read=(source,lang,body,time.monotonic())
     if source[0]=="amagami_psp":
         return
@@ -433,12 +447,14 @@ def match_read(source,lang,lines):
     if pair:
         present(*pair,"本地对照 · "+datetime.now().strftime("%H:%M:%S"))
     elif state in ("ambiguous","short"):
-        if lang=="zh":
+        if lang=="zh" and not edited:
             show_lines([])
             jp.config(text="日文 · 暂不自动配对")
         status.config(text="短句或有多个译法，请在「对照库」核对候选。")
+    elif edited:
+        status.config(text="未找到对应原句，请在「对照库」核对或补充。")
     elif lang=="zh" and not text.get("1.0","end").strip():
-        status.config(text="没有这句的日文原文。可悬停中文下划线查词，或在「对照库」添加原句。")
+        status.config(text="没有这句的日文原文。悬停下划线查词，改错字后按 Alt + F6 重查。")
 
 
 def panel():
@@ -485,6 +501,7 @@ def panel():
             if manual_candidate and time.monotonic()-manual_candidate[3] <= 60:
                 pending=manual_candidate[2]
                 info.config(text="另一栏是上次读取的候选，请确认两栏为同一句。")
+            value=dialogue_body(ja if lang=="ja" else zh)
             ja,zh=(value,pending) if lang=="ja" else (pending,value)
         fill(ja,zh)
         try:
