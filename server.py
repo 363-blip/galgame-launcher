@@ -1,6 +1,7 @@
 import snapshots
 import scaling
 import original_jp
+import sprb_bilingual
 # Study is optional. A damaged helper must never prevent a game launch.
 try:
     from learning import PROFILES
@@ -492,6 +493,12 @@ def _launch(game_id, minimize_launcher, auto, variant="default", with_megulit=Fa
         return False, "未找到该游戏条目", None
 
     g = games[idx]
+    if game_id == sprb_bilingual.ID:
+        # Never fall back to the Japanese engine or counter if this edition is incomplete.
+        try:
+            sprb_bilingual.verify_entry(g)
+        except (OSError, ValueError) as exc:
+            return False, f"中日双语注音版不可用：{exc}", None
     ltype = g.get("launch_type", "exe")
     workdir = g.get("workdir", "")
     target = g.get("launch_target", "")
@@ -547,7 +554,7 @@ def _launch(game_id, minimize_launcher, auto, variant="default", with_megulit=Fa
             if folder_auto:
                 exe = find_best_exe(workdir, target)
             else:
-                exe = target if os.path.isfile(target) else find_best_exe(workdir)
+                exe = target if game_id == sprb_bilingual.ID or os.path.isfile(target) else find_best_exe(workdir)
             if not exe:
                 if os.path.isdir(workdir):
                     os.startfile(workdir)

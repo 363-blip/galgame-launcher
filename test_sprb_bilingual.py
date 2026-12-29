@@ -1,20 +1,27 @@
 """Use disposable mock files; never start either edition."""
 import hashlib
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 import sprb_bilingual as sp
+import server
 
 
 class BilingualTests(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.multiple(sp, SOURCE=root / "original", V2=root / "patch",
-                                          DEST=root / "new"))
+                                          DEST=root / "new", BACKUP=root / "backups"))
+        sp.BACKUP.mkdir()
+        self.library = root / "games.json"
+        self.original = dict(id="summer_pockets_rb", title="1.04", play_count=13,
+                             workdir=str(sp.SOURCE), save_dir=str(sp.SOURCE / "save_chs"))
+        self.library.write_text(json.dumps([self.original]), encoding="utf-8")
         for folder in (sp.SOURCE, sp.V2, sp.DEST):
             folder.mkdir()
         (sp.SOURCE / "save_chs").mkdir()
@@ -86,3 +93,58 @@ class BilingualTests(unittest.TestCase):
         (sp.DEST / "Gameexe.gbk").write_bytes(b"base")
         with self.assertRaisesRegex(ValueError, "Gameexe.gbk"):
             sp.verify_runtime(sp.DEST)
+
+    def test_registration_is_separate_and_idempotent(self):
+        self.install()
+        before = self.library.read_bytes()
+        self.assertTrue(sp.register(self.library))
+        self.assertFalse(sp.register(self.library))
+        self.assertEqual(next(sp.BACKUP.glob("*.json")).read_bytes(), before)
+        old, new = json.loads(self.library.read_bytes())
+        self.assertEqual(old, self.original)
+        self.assertEqual(new["id"], sp.ID)
+        self.assertEqual(new["play_count"], 0)
+        self.assertEqual(new["save_dir"], str(sp.DEST / "savedata"))
+        info = server.enrich_game(new)
+        for key in ("native_bilingual", "has_native_bilingual", "ready", "can_backup"):
+            self.assertTrue(info[key], key)
+        self.assertFalse(info["needs_external_study_tool"])
+        self.assertFalse(info["use_locale_emulator"])
+
+    def test_missing_engine_blocks_registration_and_fallback(self):
+        self.install()
+        sp.register(self.library)
+        (sp.DEST / sp.ENGINE).unlink()
+        (sp.DEST / "SiglusEngine.exe").touch()
+        with patch.multiple(server, GAMES_FILE=str(self.library), ACTIVE=set(), COOLDOWN={},
+                            spawn_foreground=Mock(), find_best_exe=Mock()):
+            ok, message, _ = server.launch_game_by_id(sp.ID, False)
+            self.assertFalse(ok)
+            self.assertIn(sp.ENGINE, message)
+            server.spawn_foreground.assert_not_called()
+            server.find_best_exe.assert_not_called()
+        with self.assertRaises(ValueError):
+            sp.register(self.library)
+
+    def test_launch_only_gbk_with_own_workdir(self):
+        self.install()
+        sp.register(self.library)
+        with patch.multiple(server, GAMES_FILE=str(self.library), ACTIVE=set(), COOLDOWN={},
+                            spawn_foreground=Mock(), save_games=Mock(), user32=Mock(),
+                            _enum_visible_windows=Mock(return_value=[]), threading=Mock(),
+                            bring_new_window_to_front=Mock()):
+            ok, message, game = server.launch_game_by_id(sp.ID, False, auto=True)
+            self.assertTrue(ok, message)
+            server.spawn_foreground.assert_called_once_with(
+                [str(sp.DEST / sp.ENGINE)], cwd=str(sp.DEST))
+            self.assertEqual(game["save_dir"], str(sp.DEST / "savedata"))
+            self.assertEqual(server.threading.Thread.call_args.kwargs["args"][1:],
+                             (sp.ID, True, None))
+
+    def test_original_save_path_is_rejected(self):
+        self.install()
+        sp.register(self.library)
+        _, game = json.loads(self.library.read_bytes())
+        game["save_dir"] = self.original["save_dir"]
+        with self.assertRaisesRegex(ValueError, "独立目录"):
+            sp.verify_entry(game)

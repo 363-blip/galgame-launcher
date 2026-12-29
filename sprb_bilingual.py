@@ -123,3 +123,66 @@ def build():
             result = assemble(stage, resources, package, archive)
             stage.rename(DEST)
             return result
+
+
+def verify_entry(game):
+    if (game.get("launch_type") != "exe"
+            or Path(game.get("launch_target") or "") != DEST / ENGINE
+            or Path(game.get("workdir") or "") != DEST
+            or Path(game.get("save_dir") or "") != DEST / "savedata"):
+        raise ValueError("双语版启动或存档路径不符合独立目录配置")
+    verify_runtime(DEST)
+
+
+def register(library):
+    """Add a separate local entry once, preserving all existing game records."""
+    original = library.read_bytes()
+    games = json.loads(original)
+    for game in games:
+        if game["id"] == ID:
+            verify_entry(game)
+            return False
+        if Path(game.get("workdir") or "") == DEST:
+            raise ValueError("双语版目录已有其他游戏条目")
+    index = next(i for i, g in enumerate(games) if g["id"] == "summer_pockets_rb")
+    old = games[index]
+    entry = dict(id=ID, title="Summer Pockets RB · 中日双语注音版",
+                 subtitle="夏日口袋 REFLECTION BLUE · 纯臻 2.0 + v1 注音",
+                 platform="PC 中日双语", studio=old.get("studio", "Key"),
+                 series=old.get("series", "Key 社"), cover=old.get("cover", ""),
+                 hero=old.get("hero", ""), launch_type="exe", launch_args=[],
+                 launch_target=str(DEST / ENGINE), workdir=str(DEST),
+                 save_dir=str(DEST / "savedata"), native_bilingual=True,
+                 use_locale_emulator=False, status="未玩", favorite=False, play_count=0,
+                 last_played="", notes="日文注音在上、中文在下。与 1.04 分开存档。")
+    verify_entry(entry)
+    games.insert(index + 1, entry)
+
+    # Keep this one-off library backup outside the rotating launcher snapshots.
+    backup = BACKUP / f"SPRB_library_before_v2_{hashlib.sha256(original).hexdigest()[:12]}.json"
+    if not backup.exists():
+        with backup.open("xb") as out:
+            out.write(original)
+    if backup.read_bytes() != original:
+        raise ValueError("游戏库备份校验失败")
+    with tempfile.TemporaryDirectory(dir=library.parent) as tmp:
+        new = Path(tmp) / library.name
+        new.write_text(json.dumps(games, ensure_ascii=False, indent=2), encoding="utf8")
+        if library.read_bytes() != original:
+            raise ValueError("游戏库已被其他程序更新，请重新登记")
+        os.replace(new, library)
+    return True
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["build", "register", "verify"])
+    action = parser.parse_args().action
+    if action == "build":
+        print("共享文件数与字节数", build())
+    elif action == "register":
+        print("已登记" if register(Path(__file__).with_name("games.json")) else "已有条目")
+    else:
+        verify_runtime(DEST)
+        print("双语版引擎、脚本、回滚文件与独立存档目录核验通过")
