@@ -23,23 +23,34 @@ def validate(ja, zh):
         raise ValueError('日文没有假名，请先确认原文，避免把两个汉化版本配到一起。')
 
 
-def save(game, rows, db=DB):
+def save(game, rows, db=DB, *, stats=None):
     if not game:
         raise ValueError('请先选择游戏。')
     with closing(sqlite3.connect(db, timeout=1)) as con, con:
         con.execute('''CREATE TABLE IF NOT EXISTS pairs (
           game TEXT, j TEXT, c TEXT, ja TEXT, zh TEXT, PRIMARY KEY (game, j, c))''')
         con.execute('CREATE INDEX IF NOT EXISTS by_zh ON pairs(game, c)')
-        con.execute('BEGIN')
+        con.execute('BEGIN IMMEDIATE')
+        duplicates=ambiguous=0
         for i, (ja, zh) in enumerate(rows, 1):
             ja, zh = ja.strip(), zh.strip()
             try:
                 validate(ja, zh)
             except ValueError as e:
                 raise ValueError(f'第 {i} 条 · {e}') from e
-            con.execute('INSERT OR IGNORE INTO pairs VALUES(?,?,?,?,?)',
-                        (game, key(ja), key(zh), ja, zh))
-        return con.total_changes
+            j,c=key(ja),key(zh)
+            cursor=con.execute('INSERT INTO pairs VALUES(?,?,?,?,?) ON CONFLICT(game,j,c) DO NOTHING',
+                               (game,j,c,ja,zh))
+            if not cursor.rowcount:
+                duplicates+=1
+            elif stats is not None and (
+                con.execute('SELECT 1 FROM pairs WHERE game=? AND j=? AND c<>? LIMIT 1',(game,j,c)).fetchone()
+                or con.execute('SELECT 1 FROM pairs WHERE game=? AND c=? AND j<>? LIMIT 1',(game,c,j)).fetchone()):
+                ambiguous+=1
+        inserted=con.total_changes
+    if stats is not None:
+        stats.update(duplicates=duplicates,ambiguous=ambiguous)
+    return inserted
 
 
 def import_file(game, filename, db=DB):

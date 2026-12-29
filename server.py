@@ -730,6 +730,19 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 snapshots.restore(game, body["version"])
             return self._send_json({"ok": True, "versions": snapshots.history(game)})
 
+        if path == "/api/study/import":
+            import importer
+            import study_config
+            import sqlite3
+            if not isinstance(body,dict) or set(body)-{"game_id","files","preview"}:
+                raise ValueError("需要 game_id、files，可选 preview")
+            gid=study_config.find(load_games(),body.get("game_id"))["id"]
+            try:
+                report=importer.import_files(gid,body.get("files"),body.get("preview",False))
+            except sqlite3.Error:
+                return self._send_json({"ok":False,"message":"对照库不可写或损坏，本批未提交"},409)
+            return self._send_json({"ok":True,"report":report})
+
         if path == "/api/study/config":
             import study_config
             if not isinstance(body,dict) or set(body)!={"game_id","config"}:

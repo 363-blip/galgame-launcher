@@ -78,3 +78,98 @@ class HTTP(Temporary):
         self.assertEqual(self.request('config?game_id=custom')['config']['clipboard_lang'],'zh')
         self.request('config?game_id=absent',code=400)
         self.request(body={'game_id':'custom','config':{'source':'invalid'}},code=400)
+
+
+    def test_import_http(self):
+        import pairs
+        data=dict(game_id='custom',files=[dict(name='story.csv',content='ja,zh\n今日は晴れです,今天是晴天')])
+        with patch.object(pairs,'DB',self.folder/'db.sqlite'):
+            self.assertEqual(self.request('import',dict(data,preview=True))['report']['matched'],1)
+            self.assertFalse(pairs.DB.exists())
+            self.assertEqual(self.request('import',data)['report']['inserted'],1)
+            self.request('import',dict(data,game_id='absent'),400)
+            self.request('import',dict(data,files=[{'name':'../file.csv','content':'x'}]),400)
+            pairs.DB.write_bytes(b'not sqlite')
+            self.request('import',data,409)
+            self.assertEqual(pairs.DB.read_bytes(),b'not sqlite')
+
+
+class ImportTests(Temporary):
+    def setUp(self):
+        super().setUp()
+        self.db=self.folder/'对照.sqlite3'
+
+    def run_files(self,files,preview=False):
+        import importer
+        return importer.import_files('custom',files,preview,self.db)
+
+    def scripts(self,ja,zh,scene=''):
+        return self.run_files([dict(name=lang+'.txt',lang=lang,scene=scene,content=text)
+                               for lang,text in [('zh',zh),('ja',ja)]])
+
+    def test_table_formats(self):
+        for suffix,body in [('tsv','\ufeffja\tzh\n今日は晴れです\t今天是晴天'),
+                            ('csv','id,zh,ja\n1,"今天是晴天","今日は晴れです"'),
+                            ('json',json.dumps({'pairs':[{'ja':'今日は晴れです','zh':'今天是晴天'}]}))]:
+            r=self.run_files([dict(name='a.'+suffix,content=body)])
+            self.assertEqual((r['matched'],r['coverage']),(1,1))
+            self.assertEqual(r['duplicates'],int(suffix!='tsv'))
+
+    def test_voice_wins_even_when_rows_reordered(self):
+        import pairs
+        r=self.scripts('[scene=A]\nvoice="path/VO_00123.ogg" 雪が降っている\n[vo_002]明日は晴れる',
+                       '[scene=B]\nvo_002.wav|明天会放晴\nvoice=vo_00123 正在下雪了')
+        self.assertEqual(r['by_method'],{'voice':2})
+        self.assertEqual(pairs.lookup('custom','zh','正在下雪了',self.db)[0][0],'雪が降っている')
+
+    def test_scene_line_and_order(self):
+        r=self.scripts('scene=a line=01 こんにちは\nb|4|明日は晴れる\n[c]\n今日は雪です',
+                       'b|4|明天会放晴\nscene=A line=1 你好啊\n[c]\n今天下雪了')
+        self.assertEqual(r['by_method'],{'scene_line':2,'scene_order':1})
+
+    def test_duplicate_missing_and_no_fallback(self):
+        r=self.scripts('vo_1 桜が咲いた\nvo_1 空が青い\nvo_2 雪が降る\nline=4 voice=x また明日',
+                       'vo_1 樱花开了\nvo_2 下雪了\nline=4 明天见','s')
+        self.assertEqual((r['matched'],r['conflicts'],r['unmatched_ja'],r['coverage']),(1,1,3,.25))
+        self.assertEqual(r['reasons'],dict(duplicate_voice=1,missing_ja=1,missing_zh=1))
+
+    def test_unsafe_implicit_rows(self):
+        r=self.scripts('今日は雪です\n明日は晴れる','明天会放晴','intro')
+        self.assertEqual(r['inserted'],0)
+        self.assertIn('misaligned_scene',r['reasons'])
+        self.assertFalse(self.db.exists())
+        self.assertIn('no_anchor',self.scripts('こんにちは','你好')['reasons'])
+
+    def test_bad_and_missing_originals(self):
+        data=[dict(name='a.json',content=json.dumps([{'zh':'今天下雪了'},['两个汉化版本的文本','今天放晴了']]))]
+        r=self.run_files(data)
+        self.assertEqual(r['matched'],0)
+        self.assertEqual(r['reasons'],{'invalid_language_or_text':1,'missing_text':1})
+        self.assertFalse(self.db.exists())
+
+    def test_database_atomic_abort_and_ambiguous(self):
+        import sqlite3
+        from contextlib import closing
+        import pairs
+        pairs.save('custom',[('今日は晴れです','今天晴天')],self.db)
+        data=[dict(name='x.tsv',content='今日は晴れです\t今天天气晴朗\n明日は雨です\t明天有雨')]
+        with closing(sqlite3.connect(self.db)) as con:
+            con.execute("""CREATE TRIGGER fail BEFORE INSERT ON pairs WHEN NEW.zh='明天有雨'
+                        BEGIN SELECT RAISE(ABORT,'simulated failure'); END""")
+            with self.assertRaises(sqlite3.Error):
+                self.run_files(data)
+            self.assertEqual(con.execute('select count(*) from pairs').fetchone()[0],1)
+            con.execute('DROP TRIGGER fail')
+        self.assertEqual(self.run_files(data)['ambiguous_insertions'],1)
+        self.assertEqual(pairs.lookup('custom','ja','今日は晴れです',self.db)[1],'ambiguous')
+
+    def test_malformed_batch(self):
+        with self.assertRaises(ValueError):
+            self.run_files([dict(name='scene.tsv',content='今日は晴れです\t今天天气晴朗\ninvalid')])
+        self.assertFalse(self.db.exists())
+
+
+    def test_duplicate_id_in_table(self):
+        data='id,ja,zh\n1,今日は晴れです,今天是晴天\n1,明日は雪です,明天下雪了\n2,雨が降る,下雨了'
+        r=self.run_files([dict(name='test.csv',content=data)])
+        self.assertEqual((r['inserted'],r['conflicts'],r['unmatched_ja']),(1,1,2))
