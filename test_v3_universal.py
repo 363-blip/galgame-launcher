@@ -94,6 +94,50 @@ class HTTP(Temporary):
             self.assertEqual(pairs.DB.read_bytes(),b'not sqlite')
 
 
+    def test_script_http_to_new_game_clipboard(self):
+        import runpy
+        import pairs
+        body={'game_id':'custom','config':{'source':'clipboard','processes':['story.exe'],
+                                          'clipboard_lang':'zh','mode':'pairs'}}
+        self.assertTrue(self.request('config',body)['restart_study'])
+        files=[dict(name='story.ja.txt',lang='ja',content='voice=vo_007 今日は図書館へ行く'),
+               dict(name='story.zh.txt',lang='zh',content='vo_007.ogg 今天去图书馆')]
+        with patch.object(pairs,'DB',self.folder/'db.sqlite'):
+            report=self.request('import',dict(game_id='custom',files=files))['report']
+            self.assertEqual(report['by_method'],{'voice':1})
+            self.assertEqual(report['inserted'],1)
+            with patch.object(config,'get',return_value=self.request()['config']),patch.object(
+                    json,'loads',return_value=GAMES):
+                app=runpy.run_path(str(ROOT/'study.pyw'))['start_clipboard'].__globals__
+            # No real clipboard call, no event loop, no capture.
+            self.assertEqual(app['TARGETS'][Path('C:/Example/story.exe')],'custom')
+            fake={k:Mock() for k in 'jp cn translation status text tokens result entry heading hint root button notice u'.split()}
+            fake['tokens'].winfo_children.return_value=[]
+            fake['root'].clipboard_get.return_value='今天去图书馆'
+            fake['u'].GetForegroundWindow.return_value=42
+            seq=fake['u'].GetClipboardSequenceNumber
+            seq.return_value=10
+            clock=Mock()
+            clock.monotonic.return_value=10
+            source=('custom',1,42)
+            lookup=pairs.lookup
+            with patch.dict(app,**fake,time=clock,identify_foreground=lambda h:source),patch.object(
+                    pairs,'lookup',lambda *args:lookup(*args,pairs.DB)):
+                app['start_clipboard']()
+                poll=fake['root'].after.call_args.args[1]
+                fake['root'].clipboard_get.assert_not_called()
+                seq.return_value=11
+                poll()
+                clock.monotonic.return_value=11
+                poll()
+                self.assertEqual(app['pair_source'],(source,'今日は図書館へ行く','今天去图书馆'))
+                self.request('config',{'game_id':'custom','config':{'source':'ocr'}})
+                fake['root'].after.reset_mock()
+                poll()
+                fake['root'].after.assert_not_called()
+                fake['root'].clipboard_get.assert_called_once()
+
+
 class ImportTests(Temporary):
     def setUp(self):
         super().setUp()
