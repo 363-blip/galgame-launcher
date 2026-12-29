@@ -184,6 +184,21 @@
             <button class="btn btn-sm" onclick="pickCoverForForm()">🖼 本地选图</button>
           </div>
         </div>
+        <div class="form-row">
+          <label>官方/补丁中日切换状态</label>
+          <select id="f_native_bilingual">
+            <option value="auto">自动判断（默认）</option>
+            <option value="false">无官方双语（显示 MeguLit 快捷入口）</option>
+            <option value="true">已有官方/补丁双语（隐藏外部工具）</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label>日区转区启动 (Locale Emulator)</label>
+          <select id="f_use_le">
+            <option value="false">关闭（正常启动）</option>
+            <option value="true">开启（通过 LE 日区防乱码启动）</option>
+          </select>
+        </div>
         <div class="form-row full">
           <label>备注 / 一句话安利</label>
           <input id="f_notes" placeholder="例如：已打汉化补丁 / 攻略进度..." />

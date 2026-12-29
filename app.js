@@ -793,6 +793,8 @@ function openAddModal(prefill = null) {
   document.getElementById("f_workdir").value = prefill?.workdir || "";
   document.getElementById("f_savedir").value = prefill?.save_dir || "";
   document.getElementById("f_cover").value = "";
+  document.getElementById("f_native_bilingual").value = "auto";
+  document.getElementById("f_use_le").value = "false";
   document.getElementById("f_notes").value = "";
   document.getElementById("vndbQuery").value = prefill?.title || "";
   document.getElementById("vndbResults").innerHTML = "";
@@ -817,6 +819,8 @@ function openEditModal(id, focusVndb = false) {
   document.getElementById("f_workdir").value = g.workdir || "";
   document.getElementById("f_savedir").value = g.save_dir || "";
   document.getElementById("f_cover").value = g.cover || "";
+  document.getElementById("f_native_bilingual").value = g.native_bilingual === true ? "true" : (g.native_bilingual === false ? "false" : "auto");
+  document.getElementById("f_use_le").value = g.use_locale_emulator ? "true" : "false";
   document.getElementById("f_notes").value = g.notes || "";
   document.getElementById("vndbQuery").value = g.subtitle || g.title || "";
   document.getElementById("vndbResults").innerHTML = "";
@@ -911,6 +915,8 @@ async function submitGameForm() {
       ? [document.getElementById("f_iso").value.trim()] : [],
     workdir: document.getElementById("f_workdir").value.trim(),
     save_dir: document.getElementById("f_savedir").value.trim(),
+    native_bilingual: document.getElementById("f_native_bilingual").value === "true" ? true : (document.getElementById("f_native_bilingual").value === "false" ? false : null),
+    use_locale_emulator: document.getElementById("f_use_le").value === "true",
     notes: document.getElementById("f_notes").value.trim(),
   };
   if (!payload.title) return toast("请输入游戏名称");
