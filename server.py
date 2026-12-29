@@ -366,6 +366,7 @@ def find_best_exe(folder, preferred_target=""):
 
 def enrich_game(game):
     g = dict(game)
+    g.setdefault("native_bilingual", None)
     ltype = g.get("launch_type", "exe")
     workdir = g.get("workdir", "")
     target = g.get("launch_target", "")
@@ -899,6 +900,10 @@ class LauncherHandler(BaseHTTPRequestHandler):
             bring_new_window_to_front(None, before, timeout=3.0)
             return self._send_json({"ok": True, "message": "已在资源管理器中打开"})
 
+        if path in ("/api/add_game", "/api/update_game"):
+            if body.get("native_bilingual") is not None and type(body["native_bilingual"]) is not bool:
+                raise ValueError("native_bilingual 仅接受布尔值或 null")
+
         if path == "/api/update_game":
             gid = body.get("id", "")
             games = load_games()
@@ -908,8 +913,6 @@ class LauncherHandler(BaseHTTPRequestHandler):
             allowed = ("title", "subtitle", "studio", "series", "platform", "cover", "hero",
                        "launch_type", "launch_target", "launch_args", "workdir", "save_dir",
                        "status", "favorite", "notes", "routes", "native_bilingual")
-            if body.get("native_bilingual") is not None and type(body["native_bilingual"]) is not bool:
-                raise ValueError("native_bilingual 仅接受布尔值或 null")
             if gid in ACTIVE and any(k in body for k in ("save_dir", "workdir", "launch_target") if k in body and body[k] != games[idx].get(k)):
                 raise ValueError("请在游戏退出后修改启动和存档路径")
             if "cover" in body and "hero" not in body and games[idx].get("hero") in ("", None, games[idx].get("cover")):
@@ -953,6 +956,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 "launch_type": launch_type,
                 "launch_target": launch_target,
                 "launch_args": body.get("launch_args") or [],
+                "native_bilingual": body.get("native_bilingual"),
                 "workdir": workdir,
                 "save_dir": save_dir,
                 "status": body.get("status") or "未玩",

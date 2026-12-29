@@ -103,7 +103,7 @@ POST 请求上限 64 KiB，只接受 game_id 和非空 config。按字段合并�
 |---|---|
 | `GET /api/tools` | `{"ok":true,"megulit":{"available":true},"locale_emulator":{"available":true}}`。按固定文件路径实时检测，不执行程序。 |
 | `GET /api/games` | 每项新增 `has_native_bilingual`（true / false / null 未核实）、`needs_external_study_tool` 和 `megulit_available`。仅已确认没有内置或补丁切换的非 PSP 游戏标记为需要外部工具。 |
-| `POST /api/update_game` | `{"id":"…","native_bilingual":true}` 标记已确认的官方或补丁能力。false 表示已确认无切换，null 恢复内置判断。学习配置中的 mode 不改变此能力。 |
+| `POST /api/add_game`、`POST /api/update_game` | 字段 `native_bilingual` 为 true 时支持中日切换，false 表示无切换，null 恢复内置判断。新增默认 null，更新省略时保留原值。学习配置中的 mode 不改变此能力。 |
 | `POST /api/tools/megulit` | 只接受 `{}`，固定调用 `E:\Galgame\Tools\MeguLit\MeguLit.exe`，以所在目录为 cwd。返回 `{"ok":true,"message":"…"}`。已运行时复用，缺失或启动失败时 ok 为 false。传路径或参数返回 HTTP 400。 |
 | `POST /api/launch` | `{"id":"amakano_ss","variant":"ja","with_megulit":true}`。可选布尔值，默认 false。只有日文入口可用且需要外部工具时可启用。先检查游戏，再打开或复用工具，最后请求 LE。工具缺失或失败时不启动游戏，LE 启动失败时保留已开的工具。 |
 
