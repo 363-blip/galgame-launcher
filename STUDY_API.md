@@ -1,0 +1,87 @@
+# V3 学习后端对接
+
+启动器同源相对路径，默认 http://127.0.0.1:19845 。POST 使用 UTF-8 JSON，Content-Type 为 application/json。传 Origin 时须与本地服务的 127.0.0.1 地址和实际端口一致。game_id 取自 GET /api/games 中的 id。学习配置不支持 PSP。下方对白仅作测试，实际导入应使用来源已核实的双语原文。
+
+## 游戏配置
+
+| 请求 | HTTP 200 返回 |
+| --- | --- |
+| GET /api/study/config | {"ok":true,"config":{"游戏ID":完整配置}}，含在库预设和已保存的配置 |
+| GET /api/study/config?game_id=amakano_1 | {"ok":true,"config":完整配置}，新增游戏尚未保存时返回默认值 |
+| POST /api/study/config | {"ok":true,"config":合并后完整配置,"restart_study":true} |
+
+POST 请求上限 64 KiB，只接受 game_id 和非空 config。按字段合并，数组整体替换。不认识的字段会报错。例如只改部分字段：
+
+~~~json
+{"game_id":"amakano_1","config":{"mode":"pairs","source":"clipboard","clipboard_lang":"zh","debounce_ms":250}}
+~~~
+
+| config 字段 | 约束及含义 |
+| --- | --- |
+| mode | off 停用、native 提示游戏原生语言键、pairs 在助手内用本地对照。助手不代按游戏键 |
+| jp_key、zh_key | null 或 A–Z、0–9、F1–F24，可加 CTRL、ALT、SHIFT，如 CTRL+J。最多 24 字符，修饰键不可重复，两键不可相同 |
+| source | 默认 ocr，显式选择 clipboard 启用剪贴板输入 |
+| clipboard_lang | ja 日文（默认）或 zh 中文，按取字工具实际输出选择 |
+| debounce_ms | 100–3000 的整数，默认 250。连续更新只取稳定后的最后一条 |
+| processes | 最多 16 个 .exe 文件名，不能含路径。启用剪贴板时至少一个，按游戏工作目录拼成完整路径匹配，冲突路径不接入 |
+
+前端应以单游戏 GET 的返回值填表，保存后重新读 GET /api/games 刷新 study_hint，提示重启学习助手。运行中检测到配置变化会停用旧监听。落盘为 study-config.json，格式见 [study-config.schema.json](study-config.schema.json)，无需前端直接改文件。
+
+使用 Textractor 或 LunaTranslator 时，先在取字工具中开启复制原文到剪贴板。助手不注入游戏。监听只对已配置的目标前台进程生效，首次和切窗时忽略已有内容，防抖后复核窗口、进程和序号，过滤噪声及连续重复。系统剪贴板不保证写入方身份，游戏在前台时其他应用写入的文本也可能被接收。输入进入已有双语匹配与查词管道。中文缺少日文对照时不会生成日文。短句、歧义项需人工确认。Alt+F6 在助手内切换已匹配的同句。
+
+## POST /api/study/import
+
+请求体上限 64 MiB，含 JSON 转义开销。只接受 game_id、files 和可选布尔 preview（默认 false）。先传 true 预检，确认后原样重发并改为 false。只发送文件名和无损解码后的字符串，允许 BOM，不发送路径或 Base64。每文件最多 250000 条，对照表计入表头。一次选以下一种输入。
+
+### 一份双语表
+
+~~~json
+{"game_id":"amakano_1","preview":true,"files":[{"name":"story.tsv","content":"ja\tzh\n今日は図書館へ行く\t今天去图书馆"}]}
+~~~
+
+- .tsv / .csv 无表头时严格两列，日文在前。带表头时按 ja（或 jp）、zh 定位，可调换列序。
+- .json 的 content 仍为字符串。解码后可为二元数组列表、含 ja（或 jp）和 zh 的对象列表，或以 pairs 字段包裹列表。
+- 有表头或对象时可加 voice_id、voice、id 或 scene 与 line，按此顺序取第一个可用标识。同一批内重复标识整组跳过。
+
+### 两份单语脚本
+
+~~~json
+{
+  "game_id":"amakano_1",
+  "preview":true,
+  "files":[
+    {"name":"story.ja.txt","lang":"ja","content":"vo_007.ogg 今日は図書館へ行く\nschool|4|明日も行くよ"},
+    {"name":"story.zh.txt","lang":"zh","content":"school|4|明天也去\nvoice=vo_007 今天去图书馆"}
+  ]
+}
+~~~
+
+两份 .txt 必须分别声明 lang 为 ja 和 zh，可用可选字符串 scene 指定初始场景。每行一条，忽略空行及以 #、// 或分号开头的注释。单行最多 4096 字符。按以下优先级匹配：
+
+1. 语音前缀如 vo_00123、[vo_00123]、voice=xxx、voice_id=xxx、xxx.ogg、xxx.wav。取文件名，去音频扩展名，统一全半角和大小写。任一侧重复或缺失时跳过该标识，禁止再按行号配对。
+2. 无语音时匹配场景和显式行号，如 scene=school line=4 对白、school|4|对白，或 [school] 分段后写 4|对白。行号最多十位数字。
+3. 同场景缺显式行号时，仅在两边场景记录数、语音及行号序列一致且无缺文或错误标记时按场景内序号配对。场景也可从同名文件的语言后缀推断，例如 story_ja.txt 和 story_zh.txt。单独 ja.txt / zh.txt 无此推断。无共同依据就跳过。等长同结构仍可能有语义错位，建议界面单列 scene_order 供核对。
+
+两栏每栏 1–1000 字，须通过语言检查，规范化后不能相同。程序只比对输入，不验证版权、版本或语义，不翻译、不补句。
+
+## 返回值及出错处理
+
+上方脚本示例预检的 HTTP 200 返回：
+
+~~~json
+{"ok":true,"report":{"preview":true,"ja_total":2,"zh_total":2,"matched":2,"coverage":1.0,"by_method":{"voice":1,"scene_line":1},"unmatched_ja":0,"unmatched_zh":0,"conflicts":0,"reasons":{},"issues":[],"inserted":0,"duplicates":0,"ambiguous_insertions":0}}
+~~~
+
+- matched 是通过校验的记录数，coverage 为 matched / max(ja_total, zh_total)，保留至多六位小数。unmatched_ja、unmatched_zh 分别为各自总数减 matched。by_method 统计 direct、voice、scene_line、scene_order，缺键按 0 处理。
+- conflicts 按冲突标识计数，缺句另看 reasons。issues 最多 30 项，格式为 {"reason":"missing_zh","ja_row":3,"zh_row":null}，从 1 起算，重复组仅示例首条。reasons 按问题计数，不等于未匹配行数。
+- 原因包括 duplicate_id、duplicate_voice、duplicate_scene_line、duplicate_scene_order、duplicate_tag、bad_line、bad_anchor、no_anchor、misaligned_scene、missing_ja、missing_zh、missing_ja_text、missing_zh_text、invalid_language_or_text。
+- 预检不查库、不写库，写入统计均为 0。正式导入将有效行在同一 SQLite 事务中写入 study-pairs.sqlite3，按游戏隔离。inserted 为新增，duplicates 为已存在的相同对照，ambiguous_insertions 为存在其他译法的新增记录数，属于 inserted 的子集。即使匹配 0 条也可能返回 ok=true，前端须展示报告。
+
+| HTTP | 处理 |
+| --- | --- |
+| 400 | 请求、游戏、配置或文件结构有误，显示 message。结构错误整批取消 |
+| 409 | 对照库损坏或不可写，本批未提交 |
+| 413 | 请求为空或超过上限 |
+| 403 / 415 | Origin 或 Content-Type 不符，可能返回 HTML，先看状态再解码 |
+
+业务错误格式为 {"ok":false,"message":"错误说明"}。前端不要自动重试写入请求。测试入口为 python -B -m unittest discover -q。
