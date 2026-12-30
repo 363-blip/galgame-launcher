@@ -24,7 +24,7 @@ async function register(root, req, call) {
       // Manual import can merge by title/signature. Never repoint another edition.
       const original = JSON.parse(row.original || '{}');
       const redirect = sources.targetOf(db,row);
-      if (!same(row.executable,exe) || original.library?.launchScript ||
+      if (!same(row.executable,exe) || original.library?.launchScript || original.library?.launchVia ||
           (redirect && redirect !== row.id) || original.library?.source === 'steam')
         throw Error('LIBRARY_CONFLICT');
       return row.removed_at == null ? row : null;
@@ -52,6 +52,10 @@ function state(runtime) {
 
 async function launch(root,runtime,req,call,alive) {
   if (runtime.launchBusy || runtime.readerStatus().game) throw Error('LAUNCH_BUSY');
+  // A study launch may only use the verified image, never an alternate loader.
+  const plan = require(path.join(root,'core/drm-wrap.cjs')).plan(req.exe);
+  if (plan && (plan.launchVia || (plan.executable && !same(plan.executable, req.exe))))
+    throw Error('LIBRARY_CONFLICT');
   const id = await register(root,req,call);
   // An explicit language pair avoids the automatic language file switch on launch.
   const choice = await call('launch_prepare',{id,mode:'learn',languages:['ja','zh']});

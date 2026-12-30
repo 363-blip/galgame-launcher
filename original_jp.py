@@ -8,6 +8,9 @@ import tempfile
 
 ROOT = Path(r"E:\Galgame")
 RUNTIMES = ROOT / "Tools/OriginalJP"
+SUMMER = "summer_pockets_rb_jp"
+PLUS = "amakano_2_plus"
+PLUS_FOLDER = Path("amakano_2_plus_jp/アマカノ2+ ボイス特典付き限定版/アマカノ2+")
 LE = ROOT / "Tools/LocaleEmulator/LEProc.exe"
 # Folder, original executable, known translation overlays (including older patches).
 GAMES = {
@@ -32,6 +35,10 @@ def source_dir(gid):
 
 
 def target(gid):
+    if gid == PLUS:
+        return RUNTIMES / PLUS_FOLDER / "cs2.exe"
+    if gid == SUMMER:
+        return RUNTIMES / SUMMER / "SiglusEngine.exe"
     return RUNTIMES / gid / GAMES[gid][1]
 
 
@@ -78,6 +85,8 @@ def digest(path):
 
 
 def prepare(gid):
+    if gid == PLUS:
+        raise ValueError("2+ 仅使用单独解压的原版资源")
     src, dest = source_dir(gid), target(gid).parent
     if dest.exists():
         raise FileExistsError(f"拒绝覆盖已有目录：{dest}")
@@ -123,35 +132,43 @@ def check(game, *, full=False):
     gid = game["id"]
     if gid == "amakano_1":
         raise ValueError("1 PE 的 scene.int 已被中文脚本替换")
-    if gid not in GAMES:
+    if gid not in GAMES and gid != SUMMER:
         raise ValueError("未配置日文入口")
-    src = source_dir(gid)
+    src = target(gid).parent if gid == SUMMER else source_dir(gid)
     exe = target(gid)
     root = exe.parent
     if game.get("launch_type") != "exe" or Path(game.get("workdir") or "") != src:
         raise ValueError("游戏目录与日文配置不符")
-    if not (src / exe.name).is_file():
+    if gid == SUMMER and (Path(game.get("launch_target") or "") != exe
+                          or Path(game.get("save_dir") or "") != save_dir(gid, exe)):
+        raise ValueError("夏日口袋原版路径不符")
+    if gid not in (PLUS, SUMMER) and not (src / exe.name).is_file():
         raise ValueError(f"缺少独立原版程序 {exe.name}")
     if not le_ready():
         raise ValueError("缺少 Locale Emulator 或配套 DLL")
     if not exe.is_file() or not (root / "runtime.json").is_file():
         raise ValueError("尚未准备独立日文副本")
-    if (not all((root / name).is_file() for name in REQUIRED)
+    required = ("Gameexe.dat",) if gid == SUMMER else REQUIRED
+    if (not all((root / name).is_file() for name in required)
             or not exe.with_suffix(".exe.le.config").is_file()):
         raise ValueError("缺少日文资源或专用日区配置")
-    if (exe.resolve() != exe or (root / "save").resolve() != root / "save"
-            or not (root / "save").is_dir() or (root / "config").resolve() != root / "config"):
+    save = save_dir(gid, exe)
+    if (exe.resolve() != exe or save.resolve() != save
+            or not save.is_dir() or (root / "config").resolve() != root / "config"):
         raise ValueError("日文副本或存档目录异常")
     if full:
         manifest = json.loads((root / "runtime.json").read_text("utf-8"))
         sizes = manifest["sizes"]
-        startup = (root / "config/startup.xml").read_bytes()
-        if (not all(name in sizes for name in (*REQUIRED, exe.name))
-                or any((root / f).stat().st_size != n for f, n in sizes.items())
+        startup = LOCAL_SAVE if gid == SUMMER else (root / "config/startup.xml").read_bytes()
+        if (not all(name in sizes for name in (*required, exe.name))
+                or any(Path(f).anchor or ".." in Path(f).parts
+                       or (root / f).stat().st_size != n for f, n in sizes.items())
                 or digest(exe) != manifest["exe_sha256"]
                 or startup != local_startup(startup)
                 or exe.with_suffix(".exe.le.config").read_bytes() != PROFILE
-                or any(p.name.lower() == "winmm.dll" or
+                or any((p.suffix.lower() == ".exe" and p != exe)
+                       or p.name.lower() == "winmm.dll"
+                       or (p.suffix.lower() == ".dll" and p.name not in sizes) or
                        (p.suffix.lower() == ".int" and p.name not in sizes)
                        for p in root.iterdir())):
             raise ValueError("日文副本不完整或混入补丁")
@@ -165,7 +182,8 @@ def save_dir(gid, exe):
 def status(game):
     try:
         exe = check(game)
-        return dict(ready=True, exe=exe.name, reason="", save_dir=str(save_dir(game["id"], exe)),
+        return dict(ready=True, exe=exe.name, reason="",
+                    notice="此原版使用 SoftDenchi，需有效正版授权及运行库" if game["id"] == PLUS else "", save_dir=str(save_dir(game["id"], exe)),
                     study_preset=dict(mode="pairs", jp_key="J", zh_key="C",
                                       source="clipboard", clipboard_lang="ja"))
     except (ValueError, OSError) as exc:

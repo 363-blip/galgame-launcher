@@ -83,6 +83,28 @@ class LaunchTests(unittest.TestCase):
         self.assertNotIn("launched_variant", self.game)
         self.assertFalse(self.post(dict(id=self.gid))["ok"])
 
+    def test_new_plus_is_never_the_legacy_copy(self):
+        self.assertIn("amakano_2_plus_jp", jp.target(jp.PLUS).parts)
+        with self.assertRaises(ValueError):
+            jp.prepare(jp.PLUS)
+        self.assertFalse(jp.status(dict(self.game, id=jp.PLUS))["ready"])
+
+    def test_summer_separate_manifest_and_savedata(self):
+        exe = jp.target(jp.SUMMER)
+        (exe.parent / "savedata").mkdir(parents=True)
+        exe.write_bytes(b"game")
+        (exe.parent / "Gameexe.dat").write_bytes(b"data")
+        exe.with_suffix(".exe.le.config").write_bytes(jp.PROFILE)
+        (exe.parent / "runtime.json").write_text(jp.json.dumps({
+            "sizes": {exe.name: 4, "Gameexe.dat": 4}, "exe_sha256": jp.digest(exe)}))
+        game = dict(self.game, id=jp.SUMMER, launch_target=str(exe),
+                    workdir=str(exe.parent), save_dir=str(exe.parent / "savedata"))
+        self.assertEqual(jp.check(game, full=True), exe)
+        self.assertFalse(jp.status(dict(game, save_dir=str(self.src / "save")))["ready"])
+        (exe.parent / "unverified.exe").touch()
+        with self.assertRaises(ValueError):
+            jp.check(game, full=True)
+
     def test_default_unchanged(self):
         self.assertTrue(self.post(dict(id=self.gid))["ok"])
         self.spawn.assert_called_once_with([str(self.zh), "-chs"], cwd=str(self.src))
