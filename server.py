@@ -56,7 +56,6 @@ DATA_LOCK = threading.RLock()
 ACTIVE = set()
 COOLDOWN = {}
 MEGULIT = original_jp.ROOT / "Tools/MeguLit/MeguLit.exe"
-megulit_process = None
 NATIVE_BILINGUAL = {"steam_1144400", "steam_1277930", "steam_1829980",
                     "steam_2458530", "steam_1230140"}
 
@@ -86,23 +85,14 @@ def native_bilingual(game):
 
 
 def open_megulit():
-    global megulit_process
-    with DATA_LOCK:
-        if not MEGULIT.is_file():
-            return False, "未找到 MeguLit.exe"
-        try:
-            if megulit_process is not None and megulit_process.poll() is None:
-                return True, "MeguLit 已运行"
-            # Also recognise manually started copies by full executable path.
-            for pid in {pid for _, pid in scaling.windows()}:
-                if scaling.path_for(pid) == MEGULIT:
-                    return True, "MeguLit 已运行"
-            with megulit.LOCK:
-                megulit.desktop.open(MEGULIT)
-                megulit_process = megulit.desktop.proc
-            return True, "已提交 MeguLit 启动请求"
-        except (OSError, RuntimeError) as exc:
-            return False, f"MeguLit 启动失败：{exc}"
+    if not MEGULIT.is_file():
+        return False, "未找到 MeguLit.exe"
+    try:
+        with megulit.LOCK:
+            started = megulit.desktop.open(MEGULIT, library_only=True)
+        return True, "已提交 MeguLit 启动请求" if started else "MeguLit 已运行"
+    except (OSError, RuntimeError) as exc:
+        return False, f"MeguLit 启动失败：{exc}"
 
 
 def le_command(exe, args):

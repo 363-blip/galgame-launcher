@@ -6,6 +6,7 @@ const path = require('node:path');
 const net = require('node:net');
 const readline = require('node:readline');
 const {setTimeout: sleep} = require('node:timers/promises');
+const ss = require('./megulit_ss.cjs');
 
 const same = (a,b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 
@@ -45,7 +46,14 @@ async function register(root, req, call) {
 function state(runtime) {
   const status = runtime.readerStatus();
   const reader = runtime.reader;
+  const hooks = reader?.gal?.hooks;
+  const line = reader?.gamePid && reader.studyLine;
   return {phase:status.phase, ready:!!runtime.readerReady, pid:reader?.gamePid || 0,
+    sequence:line?.hookSequence || 0, translationState:line?.assist?.text ? 'ready' : line?.assist?.state || 'idle',
+    translationSource:line?.assist?.source || '', translatedChars:line?.assist?.text?.length || 0,
+    paired:reader?.gamePid && reader.gameId === runtime.launcherSS?.id && runtime.launcherSS?.index?.count || 0,
+    renderMode:!reader?.gamePid ? 'idle' : hooks?.enabled ? 'embed' : 'read',
+    cs2Plane:!!hooks?.profile?.draw?.cs2Plane, dialogueArea:!!hooks?.profile?.placement?.dialogueArea,
     bound:!!reader?.gal?.state?.bound, attached:status.attachedGameId || '',
     permission:!!status.hookPermission, overlay:String(reader?.gal?.layout?.overlayHwnd || '0')};
 }
@@ -57,6 +65,11 @@ async function launch(root,runtime,req,call,alive) {
   if (plan && (plan.launchVia || (plan.executable && !same(plan.executable, req.exe))))
     throw Error('LIBRARY_CONFLICT');
   const id = await register(root,req,call);
+  if (req.ss && !runtime.launcherSSInstalled) {
+    ss.install(root,runtime);
+    runtime.launcherSSInstalled = true;
+  }
+  runtime.launcherSS = req.ss ? {id,...req.ss} : null;
   // An explicit language pair avoids the automatic language file switch on launch.
   const choice = await call('launch_prepare',{id,mode:'learn',languages:['ja','zh']});
   if (choice.mode !== 'learn' || runtime.libraryOnly()) throw Error('LEARNING_DISABLED');
@@ -70,6 +83,7 @@ async function launch(root,runtime,req,call,alive) {
   const result = await call('launch',{id,...choice});
   if (result.action !== 'launched' || !Number.isSafeInteger(result.pid))
     throw Error('GAME_NOT_STARTED');
+  if (runtime.launcherSS) ss.warm(runtime,result.pid);
   return {id,pid:result.pid};
 }
 

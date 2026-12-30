@@ -185,6 +185,31 @@ def patch_dialogue(folder, sources, stats):
             yield from dialogue(scene, blob, encoding, stats)
 
 
+def patch_text(text):
+    text = text.replace(r"\n", "").replace(r"\@", "").strip()
+    text = re.sub(r"\[([^][/\r\n]+)/[ぁ-ヿー]+\]", r"\1", text)
+    return "" if re.search(r"[\\$\x00-\x1f]|\[[^]]*/[^]]*\]", text) else text
+
+
+def patch_scenes(path):
+    """Index plain CS2 dialogue by the full sequence of zero-based record IDs.
+
+    MeguLit may label Japanese scenes anonymously. A scene number or a single
+    matching line number is insufficient, especially in replay branches.
+    """
+    scenes = {}
+    for name, _, blob in chunks(path):
+        rows = list(dialogue(name, blob, "gbk", Counter()))
+        if len(rows) < 3:
+            continue
+        signature = ",".join(f"{r.line - 1}:{r.voice}" for r in rows)
+        if signature in scenes:
+            scenes[signature] = None
+            continue
+        scenes[signature] = [patch_text(r.text) for r in rows]
+    return {k: v for k, v in scenes.items() if v}
+
+
 def candidates(rows):
     """Use structured fields, avoiding re-parsing bracketed text as scene metadata."""
     from importer import Line, norm

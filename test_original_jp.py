@@ -43,7 +43,7 @@ class LaunchTests(unittest.TestCase):
         self.enterContext(patch.object(server.scaling, "windows", return_value=[]))
         self.enterContext(patch.multiple(
             server, load_games=Mock(return_value=[self.game]), save_games=Mock(),
-            MEGULIT=self.tool, megulit_process=None,
+            MEGULIT=self.tool,
             spawn_foreground=self.spawn, user32=Mock(), threading=Mock(),
             _enum_visible_windows=Mock(return_value=[]), bring_new_window_to_front=Mock(),
             ACTIVE=set(), COOLDOWN={}))
@@ -139,11 +139,19 @@ class LaunchTests(unittest.TestCase):
     def test_shortcut_and_deduplication(self):
         endpoint = "/api/tools/megulit"
         self.assertFalse(self.post({"path": "not-allowed.exe"}, endpoint)["ok"])
-        with patch.object(server.megulit, "desktop") as desktop:
-            desktop.proc.poll.return_value = None
+        desktop = server.megulit.Desktop()
+        with patch.object(server.megulit, "desktop", desktop), \
+             patch.object(server.megulit, "accept", return_value=Mock()), \
+             patch.object(server.megulit.subprocess, "Popen") as start:
+            for rel in ("services/server.cjs", "services/runtime.cjs", "runtime/node.exe"):
+                file = self.tool.parent / rel
+                file.parent.mkdir(exist_ok=True)
+                file.touch()
+            (self.tool.parent / "data").mkdir()
+            start.return_value.poll.return_value = None
             self.assertTrue(self.post({}, endpoint)["ok"])
             self.assertTrue(self.post({}, endpoint)["ok"])
-            desktop.open.assert_called_once_with(self.tool)
+            start.assert_called_once()
         self.spawn.assert_not_called()
         server.save_games.assert_not_called()
 

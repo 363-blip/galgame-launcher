@@ -17,6 +17,82 @@ NODE = shutil.which("node") or Path(__file__).resolve().parent.parent / "Tools/M
 
 
 @unittest.skipUnless(Path(NODE).is_file(), "Node runtime required")
+class CS2Tests(unittest.TestCase):
+    def run_node(self, script):
+        subprocess.run([NODE, "-e", """
+            const assert = require('node:assert/strict');
+            const ss = require('./megulit_ss.cjs');
+        """ + script], cwd=megulit.BRIDGE.parent, check=True, timeout=10)
+
+    def test_only_calibrate_uncalibrated_writable_plane(self):
+        self.run_node("""
+            const profiles = {apply:(p,layer)=>({...p,...layer})};
+            const p = {engine:'catsystem2',exeSha256:'ss',draw:{cs2Plane:true}};
+            const fix = input => ss.calibrate(profiles,input,{image:'ss'});
+            const area = fix(p).placement.dialogueArea;
+            assert.deepEqual(area.client,[1024,768]);
+            for (const other of [{...p,exeSha256:'other'}, {...p,draw:{}},
+                                  {...p,placement:{dialogueArea:area}}, {...p,engine:'other'}])
+                assert.equal(fix(other),other);
+        """)
+
+    def test_current_text_and_voice_must_match(self):
+        self.run_node("""
+            const rows = ['one','two','three','four'].map((text,i)=>
+                ({text,kind:'dialogue',id:'scene#'+i,voice:i===1?'v1':''}));
+            const scenes = {'0:,1:v1,2:,3:':['a','b','c','d']};
+            const index = ss.translations(rows,scenes);
+            assert.equal(index.lookup('fo ur','scene#3'),'d');
+            assert.equal(index.lookup('three','scene#3'),undefined);
+            assert.equal(index.lookup('four','scene#2'),undefined);
+            assert.equal(ss.translations(rows.slice(1),scenes).count,0);
+            assert.equal(ss.translations(rows.map(r=>({...r,voice:''})),scenes).count,0);
+            const repeated = rows.map(r=>({...r,id:r.id.replace('scene','replay')}));
+            assert.equal(ss.translations([...rows,...repeated],scenes).count,0);
+            const partial = ss.translations([...rows,repeated[0]],scenes);
+            assert.equal(partial.lookup('one'),null);
+            assert.equal(partial.lookup('one','scene#0'),'a');
+        """)
+
+    @unittest.skipUnless((megulit.BRIDGE.parent.parent / "Tools/MeguLit/services/study-dialogue.cjs").is_file(),
+                         "Optional MeguLit runtime required")
+    def test_real_reader_crosses_third_line_without_step_down(self):
+        # Exercise the installed runtime without a game, user settings or a network provider.
+        self.run_node("""
+            const root = require('node:path').resolve('../Tools/MeguLit');
+            const {HookNative} = require(root+'/core/hook-native.cjs');
+            const {ScriptLineSync} = require(root+'/core/script-line-sync.cjs');
+            const profiles = require(root+'/core/profiles/index.cjs');
+            const study = require(root+'/services/study-dialogue.cjs');
+            const ja = ['朝です。','昼です。','夕方です。','夜です。'];
+            const zh = ['早晨。','中午。','傍晚。','夜晚。'];
+            const records = ja.map((text,index)=>({id:'test#'+index,text,index,kind:'narration'}));
+            const choice = {id:'test',mode:'learn',languages:['ja','zh'],inventory:{current:'ja'}};
+            const image = 'a'.repeat(64);
+            const runtime = {launchChoice:choice,launcherSS:{id:choice.id,image,scenes:{'0:,1:,2:,3:':zh}}};
+            const input = {engine:'catsystem2',exeSha256:image,exe:'test.exe'};
+            const before = profiles.profileFor(input);
+            ss.install(root,runtime);
+            const hooks = {enabled:true,identity:'test',profile:profiles.profileFor(input),
+                           scriptSync:new ScriptLineSync([{name:'test',records}])};
+            assert.equal(profiles.placesExpected(before),true);
+            assert.equal(hooks.profile.draw.cs2Plane,true);
+            const reader = {runtime,gameId:choice.id,gal:{hooks},emit:()=>{},active:()=>true,prefs:()=>({})};
+            ja.forEach((hookSource,index)=>{
+                HookNative.prototype.placesDue.call(hooks,hookSource);
+                study.present(reader,{hookSource,hookSequence:index+1},choice);
+                assert.equal(reader.studyLine.hookSequence,index+1);
+                assert.equal(reader.studyLine.text,hookSource);
+                assert.equal(reader.studyLine.assist.text,zh[index]);
+                assert.equal(hooks.placeTimer,undefined);
+            });
+            study.present(reader,{hookSource:'別の場面です。',hookSequence:5},choice);
+            assert.equal(reader.studyLine.assist.state,'unverified');
+            assert.equal(reader.studyLine.assist.text,undefined);
+        """)
+
+
+@unittest.skipUnless(Path(NODE).is_file(), "Node runtime required")
 class DesktopProtocolTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -87,7 +163,10 @@ class DesktopProtocolTests(unittest.TestCase):
                                     until=int((time.time()+5)*1000))
 
     def test_real_protocol_and_reuse(self):
-        self.assertFalse(self.desktop.status()["ready"])
+        status = self.desktop.status()
+        self.assertFalse(status["ready"])
+        self.assertEqual(status["translationState"], "idle")
+        self.assertEqual(status["sequence"], 0)
         self.assertEqual(self.start(self.exe), {"pid": 42, "id": "test"})
         self.assertTrue(self.desktop.status()["ready"])
         self.start(self.exe)

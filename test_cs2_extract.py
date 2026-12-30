@@ -42,6 +42,20 @@ class Reader(unittest.TestCase):
         self.assertEqual(data, self.path.read_bytes())
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
+    def test_plain_patch_record_ids_and_ruby(self):
+        blob = scene([(48, b"pcm A_002"), (32, br"\$20320;\n\$22909;"),
+                      (32, b""), (32, "[町/まち]".encode("gbk")), (32, b"$str20")])
+        data = kif(b"scene.cst", blob)
+        self.path.write_bytes(data)
+        self.assertEqual(cs.patch_scenes(self.path), {"1:A_002,3:,4:": ["你好", "町", ""]})
+        self.assertEqual(self.path.read_bytes(), data)
+
+    def test_ambiguous_scene_signature_is_dropped(self):
+        from unittest.mock import patch
+        blob = scene([(32,b"a"), (32,b"b"), (32,b"c")])
+        with patch.object(cs, "chunks", return_value=[(s,0,blob) for s in "abc"]):
+            self.assertEqual(cs.patch_scenes(self.path), {})
+
     def test_protection_and_invalid_offsets(self):
         data = kif(b'test.cst', self.blob)
         self.path.write_bytes(kif(b'__key__.dat', self.blob))

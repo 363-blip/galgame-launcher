@@ -10,6 +10,7 @@ import threading
 import time
 
 import scaling
+import original_jp
 
 BRIDGE = Path(__file__).with_name("megulit_bridge.cjs").resolve()
 LOCK = threading.RLock()
@@ -71,22 +72,40 @@ def close_home(pid):
         scaling.u.PostMessageW(hwnd, 0x10, 0, 0)
 
 
+SS_IMAGE = "c13db70338693fb53dfab4700cce47d72dae865e5b19892283ee95d004186014"
+SS_PATCH = "5f9f9b700745afe33574686a77d24b16822d09e629756e3aea325d96e6e1f55e"
+
+
+def reading_profile(exe):
+    if exe != original_jp.target("amakano_ss") or original_jp.digest(exe) != SS_IMAGE:
+        return {}
+    import cs2_extract
+    patch = original_jp.source_dir("amakano_ss") / "UPDATE09.int"
+    profile = {"image": SS_IMAGE, "scenes": {}}
+    if patch.is_file() and original_jp.digest(patch) == SS_PATCH:
+        profile["scenes"] = cs2_extract.patch_scenes(patch)
+    return {"ss": profile}
+
+
 class Desktop:
     def __init__(self):
         self.proc = self.link = None
 
-    def open(self, tool):
+    def open(self, tool, *, library_only=False):
+        """Return True for a new process. A shortcut may reuse a standalone library."""
         if self.proc and self.proc.poll() is None:
-            if self.link:
-                return
+            if self.link or library_only:
+                return False
             raise RuntimeError("联动已断开，请退出 MeguLit 后重试")
         if self.link:
             self.link.close()
             self.link = None
         if any(scaling.path_for(p) == tool for p in {p for _, p in scaling.windows()}):
+            if library_only:
+                return False
             raise RuntimeError("检测到独立运行的 MeguLit，请先退出该实例，再从此处启动")
         root = tool.parent
-        if not all(p.is_file() for p in (tool, BRIDGE, root/"services/server.cjs",
+        if not all(p.is_file() for p in (tool, BRIDGE, BRIDGE.with_name("megulit_ss.cjs"), root/"services/server.cjs",
                                          root/"services/runtime.cjs", root/"runtime/node.exe")):
             raise FileNotFoundError("MeguLit 桌面组件不完整")
         with socket.socket() as listener:
@@ -112,6 +131,7 @@ class Desktop:
             finally:
                 if created and flag.is_file() and flag.read_bytes() == mark:
                     flag.unlink()
+        return True
 
     def request(self, action, timeout=3, **kwargs):
         with LOCK:
@@ -120,7 +140,7 @@ class Desktop:
             self.link.settimeout(timeout)
             payload = dict(action=action, **kwargs)
             try:
-                self.link.sendall((json.dumps(payload) + "\n").encode())
+                self.link.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode())
                 result = receive(self.link)
             except (ValueError, OSError):
                 self.link.close()
@@ -135,7 +155,7 @@ class Desktop:
         with LOCK:
             self.open(tool)
             result = self.request("launch", timeout=110, exe=str(exe), title=title,
-                                  until=int((time.time()+55)*1000))
+                                  until=int((time.time()+55)*1000), **reading_profile(exe))
             pid = result.get("pid")
             if type(pid) is not int or pid < 1 or scaling.path_for(pid) != exe:
                 raise RuntimeError("MeguLit 未返回目标原版游戏进程")
