@@ -456,6 +456,8 @@ def enrich_game(game):
     g["workdir_exists"] = bool(workdir) and os.path.isdir(workdir)
     g["running"] = g["id"] in ACTIVE
     g["japanese_launch"] = original_jp.status(g)
+    if g["id"] == original_jp.PLUS:
+        g["ready_label"] += " · " + original_jp.PLUS_NOTICE
     if g["id"] == original_jp.SUMMER and not g["japanese_launch"]["ready"]:
         g.update(ready=False, ready_label=g["japanese_launch"]["reason"], resolved_target="")
     g["has_native_bilingual"] = native_bilingual(g)

@@ -10,6 +10,7 @@ ROOT = Path(r"E:\Galgame")
 RUNTIMES = ROOT / "Tools/OriginalJP"
 SUMMER = "summer_pockets_rb_jp"
 PLUS = "amakano_2_plus"
+PLUS_NOTICE = "日文版需正版 SoftDenchi 运行库及有效授权，当前入口已停用"
 # This local engine references an unauthorized loader. The isolated copy did not
 # reach a game window. Never copy the loader or redirect to the patched install.
 UNSUPPORTED_SUMMER_SHA256 = "859b4feee5e01fc156a3279153c70e12618458ff056c072e5c4b296fdcb329e5"
@@ -143,6 +144,9 @@ def le_ready():
 def check(game, *, full=False):
     """Fail closed on missing resources or a mixed/redirected installation."""
     gid = game["id"]
+    if gid == PLUS:
+        # Gate both launch paths before touching the separately owned installation.
+        raise ValueError(PLUS_NOTICE)
     if gid == "amakano_1":
         raise ValueError("1 PE 的 scene.int 已被中文脚本替换")
     if gid not in GAMES and gid != SUMMER:
@@ -155,7 +159,7 @@ def check(game, *, full=False):
     if gid == SUMMER and (Path(game.get("launch_target") or "") != exe
                           or Path(game.get("save_dir") or "") != save_dir(gid, exe)):
         raise ValueError("夏日口袋原版路径不符")
-    if gid not in (PLUS, SUMMER) and not (src / exe.name).is_file():
+    if gid != SUMMER and not (src / exe.name).is_file():
         raise ValueError(f"缺少独立原版程序 {exe.name}")
     if not le_ready():
         raise ValueError("缺少 Locale Emulator 或配套 DLL")
@@ -191,14 +195,14 @@ def check(game, *, full=False):
 
 
 def save_dir(gid, exe):
-    return exe.parent / ("savedata" if gid == "summer_pockets_rb_jp" else "save")
+    return exe.parent / ("savedata" if gid == SUMMER else "save")
 
 
 def status(game):
     try:
         exe = check(game)
         return dict(ready=True, exe=exe.name, reason="",
-                    notice="此原版使用 SoftDenchi，需有效正版授权及运行库" if game["id"] == PLUS else "", save_dir=str(save_dir(game["id"], exe)),
+                    notice="", save_dir=str(save_dir(game["id"], exe)),
                     study_preset=dict(mode="pairs", jp_key="J", zh_key="C",
                                       source="clipboard", clipboard_lang="ja"))
     except (ValueError, OSError) as exc:

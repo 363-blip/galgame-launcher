@@ -142,12 +142,15 @@ POST 请求上限 64 KiB，只接受 game_id 和非空 config。按字段合并�
 
 ### 给前端的状态判断
 
-- 入口读取 `japanese_launch.ready`。不可用时显示 `reason`，可用时若有 `notice`，应提示授权要求。2+ 固定使用独立解压的 `amakano_2_plus_jp` 目录，旧副本不再回退。夏日口袋 RB 日文版缺合规运行环境时，普通和学习入口均返回原因。
+- 入口读取 `japanese_launch.ready`。2+ 日文入口在启动前返回 `ready:false`，`reason` 说明需要正版 SoftDenchi 运行库及有效授权。中文入口保持可用。夏日口袋 RB 使用独立双语注音版，保留 1.04 中文版及其存档。
 - 单击学习启动后等待响应，冷启动可能需要数十秒。失败时显示 `message`，不要二次发送普通启动。服务端已识别的 SdWrap 授权窗口不计游玩、不触发超分。静态就绪不代表正版授权已通过。
 - 返回成功后可每秒获取一次阅读状态，直到 `reader.pid === game.game_pid`、`reader.ready`、`reader.bound` 和 `reader.attached === game.megulit_game_id` 同时成立。此时可显示“阅读层已挂钩”。`permission` 表示存在权限提示，`overlay` 是窗口句柄字符串。挂钩状态不能证明已有正文或译文。
-- `scaling` 仅接受现有预设，学习联动优先窗口化缩放，保留现有用户配置。自动备份须传 `auto_backup:true`，退出后看游戏条目的 `backup_status`。
+- 联动启动省略 `scaling` 时使用 `quality`，传 `off` 可关闭。临时配置按比例全屏缩放，禁用 DirectFlip，让桌面继续合成阅读层。用户已有同程序同窗口类配置时保留原配置。自动备份须传 `auto_backup:true`。
+- 状态接口的 `reader.sequence` 是当前学习句序号，`translationState` 只有当前辅助文本非空才返回 `ready`，其余为 `idle` 或阅读器返回的 `pending`、`unverified`、`failed`。`translationSource`、`translatedChars`、`paired`、`renderMode` 分别表示来源、译文长度、已配对记录数和阅读模式。标题页开始预建索引，脚本就绪前配对数为零。`cs2Plane` 与 `dialogueArea` 表示当前配置是否启用 CS2 文本平面及对话区域。接口不返回台词内容，也不保证屏幕已完成绘制。
 
 ### 本机实现及边界
+
+《甜蜜女友 SS》只对已核验的日文程序启用固定对话区域。CS2 可写文本平面没有逐字坐标时，保留内嵌模式，避免第三句后自动退回阅读模式。优先使用已校准的区域。只读取指定版本的本地明文汉化补丁 `UPDATE09.int`，按整场记录号和语音标识匹配 MeguLit 当前剧本。场景签名重复、控制码无法解析或原句不符时不填入中文，由阅读器沿用已有翻译设置。
 
 MeguLit 1.4.48 的桌面宿主通过内置 Node 运行 `services/server.cjs`。启动器为自己启动的实例临时使用普通权限选项和进程级预加载，复用桌面的 Runtime 及服务分发。以一次性令牌核验回环连接后立即关闭监听端口，不对前端暴露任意脚本或路径。不会改写 MeguLit 安装源码。用户另行打开的实例没有该通道，需先关闭一次。版本升级后应重新验证内部接口。
 

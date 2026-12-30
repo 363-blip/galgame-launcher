@@ -89,6 +89,21 @@ class LaunchTests(unittest.TestCase):
             jp.prepare(jp.PLUS)
         self.assertFalse(jp.status(dict(self.game, id=jp.PLUS))["ready"])
 
+    def test_plus_blocked_before_access_to_japanese_copy(self):
+        self.game["id"] = jp.PLUS
+        with patch.object(jp, "target", side_effect=AssertionError("must not touch install")), \
+             patch.object(server.megulit.desktop, "launch") as launch:
+            info = server.enrich_game(self.game)
+            self.assertTrue(info["ready"])
+            self.assertIn("SoftDenchi", info["ready_label"])
+            self.assertFalse(info["japanese_launch"]["ready"])
+            for linked in (False, True):
+                answer = self.post(dict(id=jp.PLUS, variant="ja", with_megulit=linked))
+                self.assertFalse(answer["ok"])
+                self.assertIn("SoftDenchi", answer["message"])
+            launch.assert_not_called()
+            self.spawn.assert_not_called()
+
     def test_summer_separate_manifest_and_savedata(self):
         exe = jp.target(jp.SUMMER)
         (exe.parent / "savedata").mkdir(parents=True)

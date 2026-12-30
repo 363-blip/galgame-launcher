@@ -134,30 +134,50 @@ def verify_entry(game):
     verify_runtime(DEST)
 
 
-def register(library):
-    """Add a separate local entry once, preserving all existing game records."""
+def register(library, *, replace_unavailable_jp=False):
+    """Optionally replace the retired Japanese slot, keeping the 1.04 entry."""
     original = library.read_bytes()
     games = json.loads(original)
+    retired = None
+    if replace_unavailable_jp:
+        import original_jp
+        retired = next((g for g in games if g["id"] == original_jp.SUMMER), None)
+        if retired:
+            if original_jp.status(retired).get("reason") != original_jp.SUMMER_NOTICE:
+                raise ValueError("只替换已知不兼容的日文版")
+            index = games.index(retired)
+            games.pop(index)
     for game in games:
         if game["id"] == ID:
             verify_entry(game)
-            return False
+            if not retired:
+                return False
+            break
         if Path(game.get("workdir") or "") == DEST:
             raise ValueError("双语版目录已有其他游戏条目")
-    index = next(i for i, g in enumerate(games) if g["id"] == "summer_pockets_rb")
-    old = games[index]
+    else:
+        old = next(g for g in games if g["id"] == "summer_pockets_rb")
+        entry = bilingual_entry(old)
+        verify_entry(entry)
+        games.insert(index if retired else games.index(old) + 1, entry)
+    save_library(library, original, games)
+    return True
+
+
+def bilingual_entry(old):
     entry = dict(id=ID, title="Summer Pockets RB · 中日双语注音版",
                  subtitle="夏日口袋 REFLECTION BLUE · 纯臻 2.0 + v1 注音",
                  platform="PC 中日双语", studio=old.get("studio", "Key"),
-                 series=old.get("series", "Key 社"), cover=old.get("cover", ""),
+                 series=old.get("series", "Key 社"), cover=old.get("cover") or "covers/summer_pockets_rb.jpg",
                  hero=old.get("hero", ""), launch_type="exe", launch_args=[],
                  launch_target=str(DEST / ENGINE), workdir=str(DEST),
                  save_dir=str(DEST / "savedata"), native_bilingual=True,
                  use_locale_emulator=False, status="未玩", favorite=False, play_count=0,
                  last_played="", notes="日文注音在上、中文在下。与 1.04 分开存档。")
-    verify_entry(entry)
-    games.insert(index + 1, entry)
+    return entry
 
+
+def save_library(library, original, games):
     # Keep this one-off library backup outside the rotating launcher snapshots.
     backup = BACKUP / f"SPRB_library_before_v2_{hashlib.sha256(original).hexdigest()[:12]}.json"
     if not backup.exists():
@@ -171,7 +191,6 @@ def register(library):
         if library.read_bytes() != original:
             raise ValueError("游戏库已被其他程序更新，请重新登记")
         os.replace(new, library)
-    return True
 
 
 if __name__ == "__main__":

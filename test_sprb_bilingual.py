@@ -111,6 +111,23 @@ class BilingualTests(unittest.TestCase):
         self.assertFalse(info["needs_external_study_tool"])
         self.assertFalse(info["use_locale_emulator"])
 
+    def test_replace_only_recognized_unavailable_jp(self):
+        self.install()
+        jp = server.original_jp
+        old = [{"id":jp.SUMMER}, self.original]
+        self.library.write_text(json.dumps(old))
+        with patch.object(jp, "status", return_value={"ready":True}):
+            with self.assertRaises(ValueError):
+                sp.register(self.library, replace_unavailable_jp=True)
+        self.assertEqual(json.loads(self.library.read_bytes()), old)
+        with patch.object(jp, "status", return_value={"reason":jp.SUMMER_NOTICE}):
+            self.assertTrue(sp.register(self.library, replace_unavailable_jp=True))
+            self.assertFalse(sp.register(self.library, replace_unavailable_jp=True))
+        new, original = json.loads(self.library.read_bytes())
+        self.assertEqual(new["id"], sp.ID)
+        self.assertEqual(new["cover"], "covers/summer_pockets_rb.jpg")
+        self.assertEqual(original, self.original)
+
     def test_missing_engine_blocks_registration_and_fallback(self):
         self.install()
         sp.register(self.library)
