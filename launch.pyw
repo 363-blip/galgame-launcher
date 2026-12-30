@@ -23,12 +23,11 @@ def is_server_running():
 
 
 def find_browser():
-    candidates = [
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    ]
+    candidates = [os.path.join(os.environ[key], *parts)
+                  for parts in [("Microsoft","Edge","Application","msedge.exe"),
+                                ("Google","Chrome","Application","chrome.exe")]
+                  for key in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")
+                  if os.environ.get(key)]
     for c in candidates:
         if os.path.isfile(c):
             return c

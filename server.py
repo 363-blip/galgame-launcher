@@ -3,6 +3,9 @@ import scaling
 import megulit
 import original_jp
 import sprb_bilingual
+import launcher_tools
+import compatibility
+import platforms
 # Study is optional. A damaged helper must never prevent a game launch.
 try:
     from learning import PROFILES
@@ -46,7 +49,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 GAMES_FILE = os.path.join(BASE_DIR, "games.json")
 COVERS_DIR = os.path.join(BASE_DIR, "covers")
 HEROES_DIR = os.path.join(BASE_DIR, "heroes")
-GALGAME_ROOT = r"E:\Galgame"
+GALGAME_ROOT = str(launcher_tools.ROOT)
 DEFAULT_PORT = 19845
 
 os.makedirs(COVERS_DIR, exist_ok=True)
@@ -55,12 +58,27 @@ os.makedirs(HEROES_DIR, exist_ok=True)
 DATA_LOCK = threading.RLock()
 ACTIVE = set()
 COOLDOWN = {}
-MEGULIT = original_jp.ROOT / "Tools/MeguLit/MeguLit.exe"
-NATIVE_BILINGUAL = {"steam_1144400", "steam_1277930", "steam_1829980",
-                    "steam_2458530", "steam_1230140"}
+MEGULIT = None
+
+
+def reader_exe():
+    return MEGULIT or launcher_tools.path("megulit")
 
 
 def validate_launch_options(body):
+    if "launch_type" in body and body["launch_type"] not in ("steam","exe","folder_auto","ppsspp"):
+        raise ValueError("启动类型无效")
+    args = body.get("launch_args", [])
+    if not isinstance(args, list) or not all(isinstance(a,str) for a in args):
+        raise ValueError("launch_args 需要字符串数组")
+    factor = body.get("psp_resolution", 4)
+    if type(factor) is not int or not 0 <= factor <= 10:
+        raise ValueError("psp_resolution 需要 0 到 10 的整数")
+    for key in ("steam_exe","workdir","launch_target","save_dir","psp_id"):
+        if key in body and not isinstance(body[key],str):
+            raise ValueError(key + " 需要字符串")
+    if body.get("psp_id") and not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", body["psp_id"]):
+        raise ValueError("psp_id 格式无效")
     if type(body.get("use_locale_emulator", False)) is not bool:
         raise ValueError("use_locale_emulator 仅接受布尔值")
     if body.get("native_bilingual") is not None and type(body["native_bilingual"]) is not bool:
@@ -76,44 +94,18 @@ def native_bilingual(game):
     override = game.get("native_bilingual")
     if isinstance(override, bool):
         return override
-    gid = game["id"]
-    if gid in NATIVE_BILINGUAL:
-        return True
-    if gid in original_jp.GAMES or gid in {"amakano_1", "summer_pockets_rb"}:
-        return False
-    return None
+    return compatibility.profile(game).get("native")
 
 
 def open_megulit():
-    if not MEGULIT.is_file():
+    if not reader_exe().is_file():
         return False, "未找到 MeguLit.exe"
     try:
         with megulit.LOCK:
-            started = megulit.desktop.open(MEGULIT, library_only=True)
+            started = megulit.desktop.open(reader_exe(), library_only=True)
         return True, "已提交 MeguLit 启动请求" if started else "MeguLit 已运行"
     except (OSError, RuntimeError) as exc:
         return False, f"MeguLit 启动失败：{exc}"
-
-
-def le_command(exe, args):
-    """LEProc -run needs a per-application profile, even on first launch."""
-    if exe.suffix.lower() != ".exe":
-        raise ValueError("Locale Emulator 需要 .exe 启动目标")
-    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
-        raise ValueError("launch_args 需要字符串数组")
-    profile = exe.with_suffix(exe.suffix + ".le.config")
-    if not profile.is_file():
-        if exe.is_relative_to(original_jp.RUNTIMES.resolve()):
-            raise ValueError("独立日文副本缺少专用配置，请检查副本")
-        # Never replace an existing LE profile. Without it -run just opens LEGUI.
-        try:
-            with profile.open("xb") as stream:
-                stream.write(original_jp.PROFILE)
-        except OSError as exc:
-            raise OSError(f"无法新建 LE 配置 {profile}：{exc}") from exc
-    # LEProc joins its already-parsed arguments with spaces. Preserve inner quotes.
-    return [str(original_jp.LE), "-run", str(exe),
-            *(subprocess.list2cmdline([a]) for a in args)]
 
 
 def wait_for_le_game(exe, existing_pids=()):
@@ -310,9 +302,13 @@ def spawn_foreground(cmd, cwd=None):
 def load_games():
     with DATA_LOCK:
         if not os.path.exists(GAMES_FILE):
-            return []
-        with open(GAMES_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
+            # Never replace a library concurrently created by another launcher.
+            try:
+                with open(GAMES_FILE, "x", encoding="utf-8") as stream:
+                    stream.write("[]")
+            except FileExistsError:
+                pass
+        return launcher_tools.read_library(GAMES_FILE)
 
 
 def save_games(games):
@@ -412,8 +408,10 @@ def enrich_game(game):
         g["ready_label"] = "Steam · 目录存在" if os.path.isdir(workdir) else "Steam · 安装状态未知"
         g["resolved_target"] = f"steam://rungameid/{target}"
     elif ltype == "ppsspp":
-        iso_ok = bool(g.get("launch_args")) and os.path.isfile(g["launch_args"][0])
-        emu_ok = os.path.isfile(target)
+        exe, iso = platforms.psp_paths(g)
+        iso_ok = iso.is_file() and iso.suffix.lower() in (".iso",".cso")
+        target = str(exe)
+        emu_ok = exe.is_file()
         g["ready"] = iso_ok and emu_ok
         g["ready_label"] = "PPSSPP 就绪" if g["ready"] else "缺少模拟器或 ISO"
         g["resolved_target"] = target
@@ -439,7 +437,7 @@ def enrich_game(game):
         g["ready_label"] = "就绪" if ok else "找不到启动文件"
         g["resolved_target"] = target if ok else ""
 
-    if uses_locale_emulator(g) and not original_jp.LE.is_file():
+    if uses_locale_emulator(g) and not original_jp.le_exe().is_file():
         g["ready"] = False
         g["ready_label"] = "缺少 Locale Emulator（LEProc.exe）"
 
@@ -463,7 +461,7 @@ def enrich_game(game):
     g["has_native_bilingual"] = native_bilingual(g)
     g["needs_external_study_tool"] = (g["has_native_bilingual"] is False
                                       and ltype != "ppsspp")
-    g["megulit_available"] = MEGULIT.is_file()
+    g["megulit_available"] = reader_exe().is_file()
     try:
         snapshots.paths(g)
         g["can_backup"] = True
@@ -492,7 +490,7 @@ def launch_game_by_id(game_id, minimize_launcher=True, auto=False, variant="defa
         game = next((g for g in load_games() if g["id"] == game_id), None)
         if not game or native_bilingual(game) is not False:
             return False, "未配置外部学习入口", None
-        if not MEGULIT.is_file():
+        if not reader_exe().is_file():
             return False, "未找到 MeguLit.exe", None
         if not STUDY_LOCK.acquire(False):
             return False, "MeguLit 正在启动游戏", None
@@ -542,9 +540,6 @@ def launch_game_by_id(game_id, minimize_launcher=True, auto=False, variant="defa
         STUDY_LOCK.release()
 
 
-STUDY_LOCK = threading.Lock()
-
-
 def record_start(game, games):
     COOLDOWN[game["id"]] = time.monotonic() + 5
     game["play_count"] = int(game.get("play_count", 0)) + 1
@@ -579,8 +574,8 @@ def _launch(game_id, minimize_launcher, auto, variant="default"):
 
     jp = None
     use_le = variant == "default" and uses_locale_emulator(g)
-    if use_le and not original_jp.LE.is_file():
-        return False, f"找不到 Locale Emulator（LEProc.exe）：{original_jp.LE}", None
+    if use_le and not original_jp.le_exe().is_file():
+        return False, f"找不到 Locale Emulator（LEProc.exe）：{original_jp.le_exe()}", None
     if variant == "ja":
         try:
             jp = original_jp.check(g, full=True)
@@ -596,22 +591,20 @@ def _launch(game_id, minimize_launcher, auto, variant="default"):
         if jp:
             if minimize_launcher:
                 minimize_launcher_window()
-            proc = spawn_foreground([str(original_jp.LE), "-run", str(jp)], cwd=str(jp.parent))
+            proc = spawn_foreground([str(original_jp.le_exe()), "-run", str(jp)], cwd=str(jp.parent))
             msg = f"已向 Locale Emulator 提交《{g['title']}》日文启动请求"
         elif ltype == "steam":
             if minimize_launcher:
                 minimize_launcher_window()
+            platforms.steam_target(g)
             os.startfile(f"steam://rungameid/{target}")
             bring_new_window_to_front(None, before_hwnds, timeout=10.0)
             msg = f"已通过 Steam 启动《{g['title']}》"
         elif ltype == "ppsspp":
-            if not os.path.isfile(target):
-                return False, f"找不到 PPSSPP：{target}", None
-            if not args or not os.path.isfile(args[0]):
-                return False, "找不到对应的 PSP ISO 镜像文件", None
+            cmd = platforms.psp_command(g)
             if minimize_launcher:
                 minimize_launcher_window()
-            proc = spawn_foreground([target, args[0]], cwd=workdir or os.path.dirname(target))
+            proc = spawn_foreground(cmd, cwd=workdir or os.path.dirname(cmd[0]))
             bring_new_window_to_front(proc.pid, before_hwnds, timeout=6.0)
             msg = f"已通过 PPSSPP 启动《{g['title']}》"
         else:
@@ -629,7 +622,7 @@ def _launch(game_id, minimize_launcher, auto, variant="default"):
             cwd = os.path.dirname(exe) if folder_auto else workdir or os.path.dirname(exe)
             if use_le:
                 le_target = Path(exe).resolve(strict=True)
-                cmd = le_command(le_target, args)
+                cmd = platforms.locale_command(le_target, args)
             else:
                 cmd = [exe] + list(args)
             if minimize_launcher:
@@ -719,7 +712,7 @@ def pick_file_dialog(mode="file_exe", initial_dir=GALGAME_ROOT):
 
 def scan_new_games(root_dir=None):
     t0 = time.perf_counter()
-    scan_root = root_dir if (root_dir and os.path.isdir(root_dir)) else GALGAME_ROOT
+    scan_root = root_dir or GALGAME_ROOT
     games = load_games()
     known_dirs = {os.path.normcase(os.path.normpath(g.get("workdir", ""))) for g in games if g.get("workdir")}
     ignore_top = {"tools", "launcher", "_补丁与压缩包备份", "covers", "heroes", "$recycle.bin", "system volume information"}
@@ -739,7 +732,7 @@ def scan_new_games(root_dir=None):
         iso_path = ""
         if not exe:
             try:
-                for ent in os.scandir(path):
+                for ent in list(os.scandir(path)):
                     if ent.is_file() and ent.name.lower().endswith((".iso", ".cso")):
                         has_iso = True
                         iso_path = ent.path
@@ -752,7 +745,7 @@ def scan_new_games(root_dir=None):
                 "series": series_hint or "独立游戏",
                 "workdir": path,
                 "launch_type": "exe" if exe else "ppsspp",
-                "launch_target": exe if exe else r"E:\xiaoji\Emulator\PSP\PPSSPPWindows\PPSSPPWindows.exe",
+                "launch_target": exe or iso_path,
                 "iso": iso_path,
                 "platform": "PC 独立" if exe else "PSP",
             })
@@ -772,8 +765,12 @@ def scan_new_games(root_dir=None):
         if norm in known_dirs:
             continue
         # Check if this directory directly has an exe/iso OR is a series container holding game subfolders
-        direct_exe = find_best_exe(full)
-        if direct_exe:
+        try:
+            direct = any(p.is_file() and p.name.lower().endswith((".iso", ".cso"))
+                         for p in list(os.scandir(full))) or _score_exe_candidates(full)
+        except OSError:
+            continue
+        if direct:
             inspect_candidate(full, series_hint="独立游戏")
         else:
             try:
@@ -849,8 +846,16 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 return self._send_json(dict(ok=False, message=str(exc)))
 
         if path == "/api/tools":
-            return self._send_json({"ok": True, "megulit": {"available": MEGULIT.is_file()},
-                                    "locale_emulator": {"available": original_jp.le_ready()}})
+            health = {key: {"available": item["available"]} for key,item in launcher_tools.describe().items()}
+            health["megulit"]["available"] = reader_exe().is_file()
+            health["locale_emulator"]["available"] = original_jp.le_ready()
+            return self._send_json({"ok":True, **health})
+
+        if path == "/api/tools/config":
+            try:
+                return self._send_json({"ok":True, "tools":launcher_tools.describe()})
+            except (OSError, ValueError) as exc:
+                return self._send_json({"ok":False, "message":str(exc)},400)
 
         if path == "/api/games":
             games = [enrich_game(g) for g in load_games()]
@@ -945,6 +950,12 @@ class LauncherHandler(BaseHTTPRequestHandler):
         except Exception as e:
             return self._send_json({"ok": False, "message": f"请求格式错误：{e}"}, 400)
 
+        if path == "/api/tools/config":
+            try:
+                return self._send_json({"ok":True, "tools":launcher_tools.update(body)})
+            except (OSError, ValueError) as exc:
+                return self._send_json({"ok":False, "message":str(exc)},400)
+
         if path == "/api/heartbeat":
             return self._send_json({"ok": True})
 
@@ -1033,7 +1044,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
             allowed = ("title", "subtitle", "studio", "series", "platform", "cover", "hero",
                        "launch_type", "launch_target", "launch_args", "workdir", "save_dir",
                        "status", "favorite", "notes", "routes", "native_bilingual",
-                       "use_locale_emulator")
+                       "use_locale_emulator","psp_resolution","psp_id","steam_exe")
             if gid in ACTIVE and any(k in body for k in ("save_dir", "workdir", "launch_target") if k in body and body[k] != games[idx].get(k)):
                 raise ValueError("请在游戏退出后修改启动和存档路径")
             if "cover" in body and "hero" not in body and games[idx].get("hero") in ("", None, games[idx].get("cover")):
@@ -1087,6 +1098,9 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 "last_played": "",
                 "notes": (body.get("notes") or "").strip(),
             }
+            for key in ("steam_exe","psp_resolution","psp_id"):
+                if key in body:
+                    new_game[key] = body[key]
             games.insert(0, new_game)
             save_games(games)
             return self._send_json({"ok": True, "message": f"已添加《{title}》", "game": enrich_game(new_game)})
@@ -1204,6 +1218,7 @@ def start_server(port=DEFAULT_PORT, auto_exit=False):
     global AUTO_EXIT_ON_IDLE, SERVER_REF, LAST_HEARTBEAT
     AUTO_EXIT_ON_IDLE = auto_exit
     LAST_HEARTBEAT = time.time()
+    load_games()
     server = ThreadingHTTPServer(("127.0.0.1", port), LauncherHandler)
     SERVER_REF = server
 

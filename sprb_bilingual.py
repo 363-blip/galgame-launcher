@@ -8,30 +8,22 @@ import shutil
 import tempfile
 import zipfile
 
-ROOT = Path(r"E:\Galgame")
-SOURCE = ROOT / "Summer Pockets REFLECTION BLUE"
-PACKAGE = ROOT / "夏日纯臻汉化组V2.0最终版汉化补丁"
+from launcher_tools import ROOT
+from compatibility import BILINGUAL as RECIPE
+
+SOURCE = ROOT / RECIPE["source"]
+PACKAGE = ROOT / RECIPE["package"]
 V2 = PACKAGE / PACKAGE.name
-ZIP = ROOT / "Summer Pockets Reflection Blue 中日双语补丁/SPRB_中日双语补丁_v1_注音版.zip"
-DEST = ROOT / "Tools/SPRB_Bilingual_v2"
-BACKUP = ROOT / "_补丁与压缩包备份"
-MANIFEST = BACKUP / "SPRB_backup_before_bilingual_v1.sha256.json"
-ID = "summer_pockets_rb_bilingual_v2"
-ENGINE = "SiglusEngineGBK.exe"
-ENGINE_SHA = "ad5aef5edddf81f72ac854a5e076accc74e05a865370b290201b2465f5aecc46"
-BASE = {
-    "Scene.gbk": "ecd0c207034bce42fe52b50a9be4c4105816e0d4617e8e0040985c5556ca2316",
-    "Gameexe.gbk": "ae6e379a62b863f0f0651c3988f10f971788e979fe05d2a4dd5df304530a2619",
-}
-ANNOTATED = {
-    "Scene.gbk": "cd47bb6466392c45f640dcab35db2a66ebb57bc29702481f362106e2c5913c4c",
-    "Gameexe.gbk": "aeb9058227c407a513ec6570ffa9be870e4b96c48cff8e77438b95941fc84743",
-}
-ASSETS = {
-    "bgm": {".owp"}, "g00": {".g00"}, "gan": {".gan"}, "koe": {".ovk"},
-    "mov": {".omv", ".wmv"}, "wav": {".ogg", ".wav"},
-    "dat": {".dbs", ".cgm", ".tcr", ".ttf"},
-}
+ZIP = ROOT / RECIPE["zip"]
+DEST = ROOT / RECIPE["dest"]
+BACKUP = ROOT / RECIPE["backup"]
+MANIFEST = BACKUP / RECIPE["manifest"]
+ID = RECIPE["id"]
+ENGINE = RECIPE["engine"]
+ENGINE_SHA = RECIPE["engine_sha"]
+BASE = RECIPE["base_files"]
+ANNOTATED = RECIPE["annotated"]
+ASSETS = RECIPE["assets"]
 
 
 def sha(path):
@@ -104,7 +96,7 @@ def build():
     if sha(MANIFEST) != "6a7779c2d6c8e8f94c1b656632535af75091ae2cc83504c67f70be8ee30e927f":
         raise ValueError("1.04 备份清单不匹配")
     resources = {Path(n): h for n, h in json.loads(MANIFEST.read_text("utf8")).items()
-                 if shared_asset(Path(n)) or n in {"Gameexe.dat", "SummerPocketsRB.ico"}}
+                 if shared_asset(Path(n)) or n in {"Gameexe.dat", RECIPE["icon"]}}
     for name, expected in {ENGINE: ENGINE_SHA, **BASE}.items():
         if sha(V2 / name) != expected:
             raise ValueError(f"2.0 版本不匹配：{name}")
@@ -156,7 +148,7 @@ def register(library, *, replace_unavailable_jp=False):
         if Path(game.get("workdir") or "") == DEST:
             raise ValueError("双语版目录已有其他游戏条目")
     else:
-        old = next(g for g in games if g["id"] == "summer_pockets_rb")
+        old = next(g for g in games if g["id"] == RECIPE["base"])
         entry = bilingual_entry(old)
         verify_entry(entry)
         games.insert(index if retired else games.index(old) + 1, entry)
@@ -165,10 +157,10 @@ def register(library, *, replace_unavailable_jp=False):
 
 
 def bilingual_entry(old):
-    entry = dict(id=ID, title="Summer Pockets RB · 中日双语注音版",
-                 subtitle="夏日口袋 REFLECTION BLUE · 纯臻 2.0 + v1 注音",
+    entry = dict(id=ID, title=RECIPE["title"],
+                 subtitle=RECIPE["subtitle"],
                  platform="PC 中日双语", studio=old.get("studio", "Key"),
-                 series=old.get("series", "Key 社"), cover=old.get("cover") or "covers/summer_pockets_rb.jpg",
+                 series=old.get("series", "Key 社"), cover=old.get("cover") or RECIPE["cover"],
                  hero=old.get("hero", ""), launch_type="exe", launch_args=[],
                  launch_target=str(DEST / ENGINE), workdir=str(DEST),
                  save_dir=str(DEST / "savedata"), native_bilingual=True,

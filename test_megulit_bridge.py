@@ -28,7 +28,7 @@ class CS2Tests(unittest.TestCase):
         self.run_node("""
             const profiles = {apply:(p,layer)=>({...p,...layer})};
             const p = {engine:'catsystem2',exeSha256:'ss',draw:{cs2Plane:true}};
-            const fix = input => ss.calibrate(profiles,input,{image:'ss'});
+            const fix = input => ss.calibrate(profiles,input,{image:'ss',area:{client:[1024,768]}});
             const area = fix(p).placement.dialogueArea;
             assert.deepEqual(area.client,[1024,768]);
             for (const other of [{...p,exeSha256:'other'}, {...p,draw:{}},
@@ -69,7 +69,7 @@ class CS2Tests(unittest.TestCase):
             const records = ja.map((text,index)=>({id:'test#'+index,text,index,kind:'narration'}));
             const choice = {id:'test',mode:'learn',languages:['ja','zh'],inventory:{current:'ja'}};
             const image = 'a'.repeat(64);
-            const runtime = {launchChoice:choice,launcherSS:{id:choice.id,image,scenes:{'0:,1:,2:,3:':zh}}};
+            const runtime = {launchChoice:choice,launcherSS:{id:choice.id,image,area:{client:[1024,768],x:96,y:544,w:832,h:184},scenes:{'0:,1:,2:,3:':zh}}};
             const input = {engine:'catsystem2',exeSha256:image,exe:'test.exe'};
             const before = profiles.profileFor(input);
             ss.install(root,runtime);

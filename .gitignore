@@ -11,3 +11,6 @@ study-pairs.sqlite3*
 
 study-config.json
 .study-*.tmp
+
+launcher-tools.json
+ppsspp-config/

@@ -9,7 +9,12 @@ import threading
 import time
 
 BASE = Path(__file__).resolve().parent
-TOOL = BASE.parent / "Tools" / "Magpie"
+import launcher_tools
+TOOL = None
+
+
+def tool_dir():
+    return TOOL or launcher_tools.path("magpie").parent
 LOG = BASE / "scaling.log"
 LOCK = threading.Lock()
 BUSY = threading.Event()
@@ -121,13 +126,14 @@ def save(file, config):
     os.replace(tmp,file)
 
 
-def configure(path, cls, preset, *, reading=False):
-    cfg=TOOL/"config/config.json"
+def configure(path, cls, preset, *, reading=False, tool=None):
+    tool=tool or tool_dir()
+    cfg=tool/"config/config.json"
     data=settings(json.loads(cfg.read_text("utf-8-sig")))
     modes=data["scalingModes"]
     index=next(i for i,m in enumerate(modes) if m["name"]==PRESETS[preset])
     for effect in modes[index]["effects"]:
-        if not (TOOL/"effects"/(effect["name"]+".hlsl")).is_file():
+        if not (tool/"effects"/(effect["name"]+".hlsl")).is_file():
             raise FileNotFoundError(effect["name"])
     profiles=data["profiles"]
     profiles[:]=[p for p in profiles if not p.get("name","").startswith(PREFIX+"临时 / ")]
@@ -146,8 +152,8 @@ def configure(path, cls, preset, *, reading=False):
     return True
 
 
-def cleanup():
-    cfg=TOOL/"config/config.json"
+def cleanup(tool=None):
+    cfg=(tool or tool_dir())/"config/config.json"
     data=json.loads(cfg.read_text("utf-8-sig"))
     data["profiles"]=[p for p in data["profiles"] if not p.get("name","").startswith(PREFIX+"临时 / ")]
     save(cfg,data)
@@ -261,6 +267,7 @@ def measure(h, pid, path, root, allow_fullscreen):
 def watch(root, preset, target=None, game_pid=None):
     def find(full=False):
         return candidate(root, full, target=target, game_pid=game_pid)
+    tool=tool_dir()
     owned=None
     generated=False
     game_handle=None
@@ -298,9 +305,9 @@ def watch(root, preset, target=None, game_pid=None):
         game_handle=k.OpenProcess(0x100000,False,pid)
         if not game_handle or magpie_open() or find()!=hit:
             return
-        generated=configure(path,cls,preset,reading=bool(game_pid))
+        generated=configure(path,cls,preset,reading=bool(game_pid),tool=tool)
         log(f"已锁定 PID={pid} HWND={h} 阅读协同={bool(game_pid)}")
-        owned=subprocess.Popen([str(TOOL/"Magpie.exe"),"-t"],cwd=str(TOOL))
+        owned=subprocess.Popen([str(tool/"Magpie.exe"),"-t"],cwd=str(tool))
         log(f"已启动 Magpie {path.name} {cls} {width}x{height} {preset}")
         while k.WaitForSingleObject(game_handle,1500)==258:
             if owned.poll() is not None:
@@ -314,7 +321,7 @@ def watch(root, preset, target=None, game_pid=None):
             if owned:
                 quit_owned(owned)
             if generated and (not owned or owned.poll() is not None):
-                cleanup()
+                cleanup(tool)
         except Exception as exc:
             log(exc)
         BUSY.clear()
@@ -325,7 +332,7 @@ def start(game,preset):
     if preset not in PRESETS or game.get("launch_type")=="ppsspp":
         return ""
     root=Path(game.get("workdir") or os.path.dirname(game.get("launch_target","")))
-    if not root.is_absolute() or not root.is_dir() or not (TOOL/"Magpie.exe").is_file():
+    if not root.is_absolute() or not root.is_dir() or not (tool_dir()/"Magpie.exe").is_file():
         return " · 缺少超分工具或游戏目录"
     if not LOCK.acquire(False):
         return " · 超分正在服务其他游戏"

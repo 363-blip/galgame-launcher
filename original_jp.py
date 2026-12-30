@@ -6,25 +6,24 @@ import re
 import shutil
 import tempfile
 
-ROOT = Path(r"E:\Galgame")
+from launcher_tools import ROOT
+import launcher_tools
+import compatibility as compat
+
 RUNTIMES = ROOT / "Tools/OriginalJP"
-SUMMER = "summer_pockets_rb_jp"
-PLUS = "amakano_2_plus"
-PLUS_NOTICE = "日文版需正版 SoftDenchi 运行库及有效授权，当前入口已停用"
-# This local engine references an unauthorized loader. The isolated copy did not
-# reach a game window. Never copy the loader or redirect to the patched install.
-UNSUPPORTED_SUMMER_SHA256 = "859b4feee5e01fc156a3279153c70e12618458ff056c072e5c4b296fdcb329e5"
-SUMMER_NOTICE = "当前日文引擎依赖非原版组件，请提供独立正版日文程序和配套资源"
-PLUS_FOLDER = Path("amakano_2_plus_jp/アマカノ2+ ボイス特典付き限定版/アマカノ2+")
-LE = ROOT / "Tools/LocaleEmulator/LEProc.exe"
-# Folder, original executable, known translation overlays (including older patches).
-GAMES = {
-    "amakano_1_plus": ("02_甜蜜女友1+", "amakanoPlus.exe", {0, 8, 9}),
-    "amakano_ss": ("03_甜蜜女友 SS", "amakano2s.exe", {4, 8, 9}),
-    "amakano_ss_plus": ("04_甜蜜女友 SS+", "amakano2SPlus.exe", {7, 8, 9}),
-    "amakano_2": ("甜蜜女友2", "cs2.exe", set()),
-    "amakano_2_plus": ("甜蜜女友2+", "cs2.exe", set()),
-}
+SUMMER = compat.LEGACY["standalone"]
+PLUS = compat.LEGACY["license"]
+PLUS_NOTICE = compat.GAMES[PLUS]["blocked"]
+UNSUPPORTED_SUMMER_SHA256 = compat.GAMES[SUMMER]["rejected"]
+SUMMER_NOTICE = compat.GAMES[SUMMER]["reason"]
+LE = None
+GAMES = {key: item["copy"] for key, item in compat.GAMES.items() if "copy" in item}
+
+
+def le_exe():
+    return LE or launcher_tools.path("locale_emulator")
+
+
 PROFILE = b"""<LEConfig><Profiles>
 <Profile Name="Japanese" Guid="03d4ec23-e58f-4280-9245-aadbc94385ed" MainMenu="false">
 <Parameter/><Location>ja-JP</Location><Timezone>Tokyo Standard Time</Timezone>
@@ -36,14 +35,13 @@ REQUIRED = ("scene.int", "config/startup.xml", "config.int", "fes.int")
 
 
 def source_dir(gid):
-    return ROOT / "甜蜜女友 (Amakano)" / GAMES[gid][0]
+    return ROOT / GAMES[gid][0]
 
 
 def target(gid):
-    if gid == PLUS:
-        return RUNTIMES / PLUS_FOLDER / "cs2.exe"
-    if gid == SUMMER:
-        return RUNTIMES / SUMMER / "SiglusEngine.exe"
+    isolated = compat.GAMES.get(gid, {}).get("isolated")
+    if isolated:
+        return RUNTIMES / isolated
     return RUNTIMES / gid / GAMES[gid][1]
 
 
@@ -52,10 +50,7 @@ def local_startup(data):
     # Three old Chinese distributions kept GBK display labels under a Shift_JIS
     # declaration. Restrict the correction to known complete title/brand fields.
     if b'encoding="Shift_JIS"' in data[:100]:
-        for old, new in (("甜蜜女友Second Season", "アマカノ ～Second Season～"),
-                         ("甜蜜女友Second Season＋", "アマカノ ～Second Season～＋"),
-                         ("甜蜜女友+", "アマカノ＋"), ("海豹社软件", "あざらしそふと")):
-            tag = "brand" if old == "海豹社软件" else "title"
+        for tag, old, new in compat.DATA["labels"]:
             data = data.replace(f"<{tag}>{old}</{tag}>".encode("gbk"),
                                 f"<{tag}>{new}</{tag}>".encode("cp932"))
     active = re.sub(rb"<!--.*?-->", b"", data, flags=re.S)
@@ -100,7 +95,7 @@ def digest(path):
 
 def prepare(gid):
     if gid == PLUS:
-        raise ValueError("2+ 仅使用单独解压的原版资源")
+        raise ValueError("该版本仅支持独立安装")
     src, dest = source_dir(gid), target(gid).parent
     if dest.exists():
         raise FileExistsError(f"拒绝覆盖已有目录：{dest}")
@@ -137,18 +132,15 @@ def prepare(gid):
 
 
 def le_ready():
-    return all(LE.with_name(name).is_file() for name in
+    return all(le_exe().with_name(name).is_file() for name in
                ("LEProc.exe", "LocaleEmulator.dll", "LoaderDll.dll"))
 
 
 def check(game, *, full=False):
     """Fail closed on missing resources or a mixed/redirected installation."""
     gid = game["id"]
-    if gid == PLUS:
-        # Gate both launch paths before touching the separately owned installation.
-        raise ValueError(PLUS_NOTICE)
-    if gid == "amakano_1":
-        raise ValueError("1 PE 的 scene.int 已被中文脚本替换")
+    if reason := compat.profile(game).get("blocked"):
+        raise ValueError(reason)
     if gid not in GAMES and gid != SUMMER:
         raise ValueError("未配置日文入口")
     src = target(gid).parent if gid == SUMMER else source_dir(gid)
@@ -158,7 +150,7 @@ def check(game, *, full=False):
         raise ValueError("游戏目录与日文配置不符")
     if gid == SUMMER and (Path(game.get("launch_target") or "") != exe
                           or Path(game.get("save_dir") or "") != save_dir(gid, exe)):
-        raise ValueError("夏日口袋原版路径不符")
+        raise ValueError("独立日文版路径不符")
     if gid != SUMMER and not (src / exe.name).is_file():
         raise ValueError(f"缺少独立原版程序 {exe.name}")
     if not le_ready():

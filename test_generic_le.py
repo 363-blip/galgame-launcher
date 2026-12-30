@@ -17,6 +17,9 @@ class GenericLaunchTests(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.le = root / "LEProc.exe"
         self.le.touch()
+        self.guid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        self.le.with_name("LEConfig.xml").write_text(
+            f'<Profiles><Profile Guid="{self.guid}"><Location>ja-JP</Location></Profile></Profiles>')
         self.folder = root / "本地游戏"
         self.exe = self.folder / "game files" / "Example.exe"
         self.exe.parent.mkdir(parents=True)
@@ -117,8 +120,8 @@ class GenericLaunchTests(unittest.TestCase):
         body = self.request("launch", dict(id=gid, scaling="lite", auto_backup=True))
         self.assertTrue(body["ok"], body)
         server.spawn_foreground.assert_called_once_with(
-            [str(self.le), "-run", str(self.exe), "-lang", '"ja JP"'], cwd=str(self.folder))
-        self.assertIn(b"ja-JP", self.profile.read_bytes())
+            [str(self.le), "-runas", self.guid, str(self.exe), "-lang", '"ja JP"'], cwd=str(self.folder))
+        self.assertFalse(self.profile.exists())
         self.assertEqual(self.scale.call_args.args[0]["workdir"], str(self.exe.parent))
         self.assertEqual(body["game"]["resolved_target"], str(self.exe))
         self.assertEqual(body["game"]["workdir"], str(self.folder))
@@ -205,7 +208,7 @@ class GenericLaunchTests(unittest.TestCase):
         self.shell.assert_called_once_with("steam://rungameid/123")
         iso = self.folder / "test.iso"
         iso.touch()
-        psp = self.add(launch_type="ppsspp", launch_args=[str(iso)],
+        psp = self.add(launch_type="ppsspp", launch_args=[str(iso)], psp_resolution=0,
                        use_locale_emulator=True, native_bilingual=False)
         self.assertFalse(psp["needs_external_study_tool"])
         self.assertTrue(self.request("launch", {"id": psp["id"]})["ok"])

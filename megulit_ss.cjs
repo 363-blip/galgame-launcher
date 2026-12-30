@@ -4,10 +4,10 @@ const path = require('node:path');
 // SS has a writable CS2 plane, but no per-character coordinates. Without a
 // reference area MeguLit drops the plane after three lines (placesMissing).
 function calibrate(profiles, profile, session) {
-  if (!session || profile.exeSha256 !== session.image || profile.engine !== 'catsystem2' ||
+  if (!session?.area || profile.exeSha256 !== session.image || profile.engine !== 'catsystem2' ||
       !profile.draw?.cs2Plane || profile.placement?.dialogueArea) return profile;
   return profiles.apply(profile, {placement: {
-    dialogueArea: {client:[1024,768], x:96, y:544, w:832, h:184},
+    dialogueArea: session.area,
     fitDialogueArea:true
   }}, 'launcher-ss');
 }

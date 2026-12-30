@@ -6,49 +6,12 @@ import original_jp
 from datetime import datetime
 
 HERE = Path(__file__).resolve().parent
-SENREN = "steam_1144400"
-NATIVE = "原生中日文 · 同句切换键待验证。请用游戏的语言设置切换。"
-PATCH = "原版与汉化入口分开。读中文后可匹配本地对照，未确认原版能显示日文。"
-# A profile names real game processes only. Never fall back to the desktop.
-PROFILES = {
-    SENREN: ("千恋＊万花", "SenrenBanka.exe", "同一句按 J 看日文、C 看中文。按键前先切回游戏。"),
-    "steam_1277930": ("RIDDLE JOKER", "RiddleJoker.exe", NATIVE),
-    "steam_1829980": ("星光咖啡馆与死神之蝶", "CafeStella.exe", NATIVE),
-    "steam_2458530": ("魔女的夜宴 FHD", "SabbatOfTheWitch.exe", NATIVE),
-    "amakano_1": ("甜蜜女友 1 PE", "amakanoPE.exe", "当前脚本为中文，仅支持本地对照。"),
-    "amakano_1_plus": ("甜蜜女友 1+", "amakanoPlus.exe", PATCH),
-    "amakano_ss": ("甜蜜女友 SS", "amakano2s.exe", PATCH),
-    "amakano_ss_plus": ("甜蜜女友 SS+", "amakano2SPlus.exe", PATCH),
-    "amakano_2": ("甜蜜女友 2", "cs2.exe", "当前缺独立日文程序，支持中文查词和本地对照。"),
-    "amakano_2_plus": ("甜蜜女友 2+", "cs2.exe|cs2_Crack.exe", "支持两种程序的画面识别和本地对照，日文显示待验证。"),
-    "steam_1230140": ("ATRI -My Dear Moments-", "ATRI-MyDearMoments-.exe", "用游戏语言设置切换，支持本地对照。快捷键待实测。"),
-    "steam_1388880": ("心跳文学部 Plus!", "Doki Doki Literature Club Plus.exe", "读取当前语言对白，支持本地对照。游戏内切换待实测。"),
-    "summer_pockets_rb": ("Summer Pockets RB", "SiglusEngine.exe", "当前为 Scene.chs 汉化版。支持画面查词与本地对照。未确认配套日文。"),
-    "amagami_psp": ("圣诞之吻 PSP", "PPSSPPWindows.exe", "只读 ULJS00339 运行画面。当前镜像是否保留日文尚未确认。"),
-}
-
-
-# Names are scoped to one game. A blank reading means it hasn't been verified.
-SPEAKERS = {
-    SENREN: {
-        "将臣": ("まさおみ", "有地将臣，主人公"),
-        "都子": ("", "人名，将臣的母亲"),
-        "芳乃": ("よしの", "人名，朝武芳乃"),
-        "茉子": ("まこ", "人名，常陸茉子"),
-        "小春": ("こはる", "人名，鞍馬小春"),
-        "芦花": ("ろか", "人名，馬庭芦花"),
-        "ムラサメ": ("むらさめ", "人名，丛雨"),
-        "レナ": ("れな", "人名，蕾娜"),
-    }
-}
-# Explicit confusions only. Never fuzzy-match arbitrary words or dialogue.
-_NAME_ALIASES = {
-    SENREN: {
-        "都5": "都子", "都５": "都子", "都孑": "都子",
-        "茉5": "茉子", "茉５": "茉子", "茉孑": "茉子",
-        "苿子": "茉子", "芳ノ": "芳乃", "汚乃": "芳乃",
-    }
-}
+import compatibility as compat
+SENREN = compat.LEGACY["keys"]
+PROFILES = {k: tuple(p["study"]) for k,p in compat.GAMES.items() if "study" in p}
+SPEAKERS = {k:{n:tuple(t) for n,t in p["speakers"].items()}
+            for k,p in compat.GAMES.items() if "speakers" in p}
+_NAME_ALIASES = {k:p["aliases"] for k,p in compat.GAMES.items() if "aliases" in p}
 _HEADER = re.compile(r"^([【〔\[［〖（])([^】〕\]］〗\r\n]{1,24})([】〕\]］〗])(?=$|[「『“])")
 _ROLE = re.compile(r"^(母親|母亲|母)([・·･•．.、:：]?)(.+)$")
 
@@ -67,7 +30,7 @@ def speaker_header(game, value):
     if role:
         name = role.group(3)
     name = _NAME_ALIASES.get(game, {}).get(name, name)
-    if name not in names or (role and name != "都子"):
+    if name not in names or (role and name != compat.GAMES[game].get("mother")):
         return None
     prefix = role.group(1) + (role.group(2) or "・") if role else ""
     tokens = [role.group(1), name] if role else [name]
@@ -88,7 +51,7 @@ def targets(games, profiles=None):
             jp = original_jp.target(gid)
             if jp.name.lower() in {p.name.lower() for p in files}:
                 files.add(jp)
-        if profiles is None or gid=="amagami_psp":
+        if profiles is None or compat.is_psp(game):
             files.add(Path(game.get("launch_target") or ""))
         for file in files:
             if file.is_absolute() and file.suffix.lower() == ".exe":

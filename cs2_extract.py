@@ -157,14 +157,8 @@ def extract(path, encoding, stats=None):
 
 
 # Explicit provenance. None of the legacy translation packs is a Japanese source.
-PATCHES = {
-    'amakano_1': ('UPDATE09.int',),
-    'amakano_1_plus': ('UPDATE09.int', 'UPDATE08.int'),
-    'amakano_ss': ('UPDATE09.int', 'UPDATE08.int'),
-    'amakano_ss_plus': ('UPDATE09.int', 'UPDATE08.int'),
-    'amakano_2': ('甜蜜女友2汉化补丁.exe',),
-    'amakano_2_plus': ('amakano2plus_GPT4CHS.exe',),
-}
+from compatibility import GAMES as PRESETS
+PATCHES = {gid: tuple(p["patches"]) for gid, p in PRESETS.items() if "patches" in p}
 
 
 def patch_dialogue(folder, sources, stats):
@@ -279,9 +273,8 @@ def audit(game, folder, *, verified_ja=None):
 
 
 def games():
-    import json
-    path = Path(__file__).resolve().with_name('games.json')
-    catalog = json.loads(path.read_text(encoding='utf-8-sig'))
+    from launcher_tools import BASE, read_library
+    catalog = read_library(BASE / 'games.json')
     return {g['id']: Path(g['workdir']) for g in catalog if g['id'] in PATCHES}
 
 

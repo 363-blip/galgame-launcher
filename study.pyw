@@ -2,7 +2,7 @@
 import ctypes as c
 from ctypes import wintypes as w
 from pathlib import Path
-from learning import ClipboardChannel, PROFILES, SENREN, SPEAKERS, targets, remember, speaker_header, vocabulary
+from learning import ClipboardChannel, PROFILES, SPEAKERS, targets, remember, speaker_header, vocabulary
 import json
 import re
 import time
@@ -20,7 +20,10 @@ from scaling import u,k,pid_for,path_for,windows
 u.IsWindowVisible.argtypes=[w.HWND]
 
 HERE=Path(__file__).resolve().parent
-games=json.loads((HERE/"games.json").read_text("utf-8-sig"))
+import compatibility as compat
+import launcher_tools
+games=launcher_tools.read_library(HERE/"games.json")
+PSP_IDS={g["id"]:g.get("psp_id") or compat.profile(g).get("psp_id","") for g in games if compat.is_psp(g)}
 def config_stamp():
     try:
         info=study_config.CONFIG.stat()
@@ -114,14 +117,14 @@ def game_window():
         game=TARGETS.get(path_for(pid))
         if not game:
             continue
-        if game=="amagami_psp":
+        if game in PSP_IDS:
             title=c.create_unicode_buffer(512)
             u.GetWindowTextW(h,title,len(title))
-            if "ULJS00339" not in title.value.upper().replace("-",""):
+            if not PSP_IDS[game] or PSP_IDS[game] not in title.value.upper().replace("-",""):
                 continue
         candidates.append((h==foreground,box.right*box.bottom,h,box.bottom,game,pid))
     if not candidates:
-        raise ValueError("未找到支持的游戏，请还原窗口。PSP 需标题含 ULJS00339。")
+        raise ValueError("未找到支持的游戏，请还原窗口。PSP 需匹配游戏编号。")
     if len({x[-1] for x in candidates})>1 and not max(candidates)[0]:
         raise ValueError("多个游戏正在运行，请切回目标游戏按快捷键。")
     return max(candidates)[2:]
@@ -160,7 +163,7 @@ def recognize(lang="ja",wide=False):
     h,height,game,pid=game_window()
     if pid_for(h)!=pid or TARGETS.get(path_for(pid))!=game:
         raise ValueError("游戏窗口已改变，请再试一次。")
-    area="wide" if wide else ("default" if game==SENREN else "standard")
+    area="wide" if wide else compat.GAMES.get(game,{}).get("ocr","standard")
     proc=subprocess.run([str(HERE/"Dialogue.exe"),str(h),str(height),lang,area],
                         capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW,timeout=7)
     if proc.returncode:
@@ -238,11 +241,11 @@ def hotkey():
 
 
 def dictionary_entry(word):
-    if word=="将臣" and last_game!=SENREN:return None
-    known=SPEAKERS.get(last_game,{}).get(word) or lexicon.get(word)
+    known=SPEAKERS.get(last_game,{}).get(word)
     if known:return known
     if any(word in scope for scope in SPEAKERS.values()):
         return None
+    if word in lexicon:return lexicon[word]
     for item in current_words.values():
         if item[1]==word:return explain(item,lexicon)
     if len(word)<=36:
@@ -417,7 +420,7 @@ def switch_view():
         return
     if not pair_source or pair_source[0]!=last_source or pair_source[1:]!=contents():
         layout()
-        if not current_read or current_read[0]!=last_source or last_game=="amagami_psp":
+        if not current_read or current_read[0]!=last_source or last_game in PSP_IDS:
             status.config(text="请先按画面语言读取对白。")
             return
         _,lang,original,_=current_read
@@ -464,7 +467,7 @@ def match_read(source,lang,lines,edited=False):
     # Remove only an explicit single leading speaker label.
     body=dialogue_body(raw)
     current_read=(source,lang,body,time.monotonic())
-    if source[0]=="amagami_psp":
+    if source[0] in PSP_IDS:
         return
     try:
         pair,state=pairs.lookup(source[0],lang,body)
@@ -488,8 +491,8 @@ def panel():
     from tkinter import filedialog, messagebox, ttk
     win=tk.Toplevel(root,bg=BG,padx=16,pady=14)
     win.title("本地对照库")
-    choices={PROFILES[g][0]:g for g in PROFILES if g!="amagami_psp"}
-    game=tk.StringVar(value=PROFILES[last_game][0] if last_game and last_game!="amagami_psp" else "")
+    choices={PROFILES[g][0]:g for g in PROFILES if g not in PSP_IDS}
+    game=tk.StringVar(value=PROFILES[last_game][0] if last_game and last_game not in PSP_IDS else "")
     picker=ttk.Combobox(win,values=list(choices),textvariable=game,state="readonly",width=45)
     picker.pack(fill="x",pady=4)
     stamp=pair_epoch
@@ -650,7 +653,7 @@ def identify_foreground(hwnd):
         return None
     pid=pid_for(hwnd)
     gid=TARGETS.get(path_for(pid)) if pid else None
-    if gid and gid!="amagami_psp":
+    if gid and gid not in PSP_IDS:
         return gid,pid,hwnd
     return None
 

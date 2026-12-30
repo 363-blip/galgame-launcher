@@ -15,7 +15,9 @@ ROOT = Path(__file__).resolve().parent
 IDS = ('amakano_1','amakano_1_plus','amakano_ss','amakano_ss_plus','amakano_2',
        'amakano_2_plus','summer_pockets_rb','steam_1144400','steam_1277930',
        'steam_1829980','steam_2458530','steam_1230140','steam_1388880')
-GAMES = [g for g in json.loads((ROOT/'games.json').read_text('utf-8-sig')) if g['id'] in IDS]
+from library_fixture import examples
+LOCAL = [g for g in server.launcher_tools.read_library(ROOT/'games.json') if g['id'] in IDS]
+GAMES = LOCAL if {g['id'] for g in LOCAL} == set(IDS) else [g for g in examples() if g['id'] in IDS]
 SAMPLE = ('今日は図書館に行きます。','今天要去图书馆。')
 
 
@@ -70,6 +72,10 @@ class Study25(unittest.TestCase):
     def test_launch_with_damaged_study(self):
         # Mock every effect, including shell launches, tracking and library updates.
         for game in GAMES:
+            if GAMES is not LOCAL and game["launch_type"] == "exe":
+                exe = self.db.parent / (game["id"] + ".exe")
+                exe.touch()
+                game = dict(game, workdir=str(exe.parent), launch_target=str(exe))
             gid=game['id']
             with self.subTest(game=gid), patch.multiple(server,
                     PROFILES={gid:()},load_games=Mock(return_value=[dict(game)]),save_games=Mock(),
@@ -87,6 +93,7 @@ class Study25(unittest.TestCase):
                     steam.assert_not_called()
 
 
+    @unittest.skipUnless(GAMES is LOCAL, "optional installed library")
     def test_real_window_paths(self):
         allowed=learning.targets(GAMES)
         self.assertEqual(set(allowed.values()),set(IDS))
@@ -97,7 +104,7 @@ class Study25(unittest.TestCase):
                 expected = {Path(game['workdir'])}
                 if game['id'] in server.original_jp.GAMES:
                     expected.add(server.original_jp.target(game['id']).parent)
-                self.assertTrue(all(p.parent in expected for p in matches))
+                self.assertTrue(all(p.parent in expected or p == Path(game['launch_target']) for p in matches))
                 if game['launch_type']=='exe':
                     self.assertIn(Path(game['launch_target']),matches)
                 for p in matches:

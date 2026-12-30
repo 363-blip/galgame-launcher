@@ -1,0 +1,323 @@
+{
+  "games": {
+    "steam_1144400": {
+      "study": [
+        "千恋＊万花",
+        "SenrenBanka.exe",
+        "同一句按 J 看日文、C 看中文。按键前先切回游戏。"
+      ],
+      "native": true,
+      "speakers": {
+        "将臣": [
+          "まさおみ",
+          "有地将臣，主人公"
+        ],
+        "都子": [
+          "",
+          "人名，将臣的母亲"
+        ],
+        "芳乃": [
+          "よしの",
+          "人名，朝武芳乃"
+        ],
+        "茉子": [
+          "まこ",
+          "人名，常陸茉子"
+        ],
+        "小春": [
+          "こはる",
+          "人名，鞍馬小春"
+        ],
+        "芦花": [
+          "ろか",
+          "人名，馬庭芦花"
+        ],
+        "ムラサメ": [
+          "むらさめ",
+          "人名，丛雨"
+        ],
+        "レナ": [
+          "れな",
+          "人名，蕾娜"
+        ]
+      },
+      "aliases": {
+        "都5": "都子",
+        "都５": "都子",
+        "都孑": "都子",
+        "茉5": "茉子",
+        "茉５": "茉子",
+        "茉孑": "茉子",
+        "苿子": "茉子",
+        "芳ノ": "芳乃",
+        "汚乃": "芳乃"
+      },
+      "mother": "都子",
+      "jp_key": "J",
+      "zh_key": "C",
+      "ocr": "default"
+    },
+    "steam_1277930": {
+      "study": [
+        "RIDDLE JOKER",
+        "RiddleJoker.exe",
+        "原生中日文 · 同句切换键待验证。请用游戏的语言设置切换。"
+      ],
+      "native": true
+    },
+    "steam_1829980": {
+      "study": [
+        "星光咖啡馆与死神之蝶",
+        "CafeStella.exe",
+        "原生中日文 · 同句切换键待验证。请用游戏的语言设置切换。"
+      ],
+      "native": true
+    },
+    "steam_2458530": {
+      "study": [
+        "魔女的夜宴 FHD",
+        "SabbatOfTheWitch.exe",
+        "原生中日文 · 同句切换键待验证。请用游戏的语言设置切换。"
+      ],
+      "native": true
+    },
+    "amakano_1": {
+      "study": [
+        "甜蜜女友 1 PE",
+        "amakanoPE.exe",
+        "当前脚本为中文，仅支持本地对照。"
+      ],
+      "native": false,
+      "patches": [
+        "UPDATE09.int"
+      ],
+      "blocked": "1 PE 的 scene.int 已被中文脚本替换"
+    },
+    "amakano_1_plus": {
+      "study": [
+        "甜蜜女友 1+",
+        "amakanoPlus.exe",
+        "原版与汉化入口分开。读中文后可匹配本地对照，未确认原版能显示日文。"
+      ],
+      "native": false,
+      "patches": [
+        "UPDATE09.int",
+        "UPDATE08.int"
+      ],
+      "copy": [
+        "甜蜜女友 (Amakano)/02_甜蜜女友1+",
+        "amakanoPlus.exe",
+        [
+          0,
+          8,
+          9
+        ]
+      ]
+    },
+    "amakano_ss": {
+      "study": [
+        "甜蜜女友 SS",
+        "amakano2s.exe",
+        "原版与汉化入口分开。读中文后可匹配本地对照，未确认原版能显示日文。"
+      ],
+      "native": false,
+      "patches": [
+        "UPDATE09.int",
+        "UPDATE08.int"
+      ],
+      "copy": [
+        "甜蜜女友 (Amakano)/03_甜蜜女友 SS",
+        "amakano2s.exe",
+        [
+          4,
+          8,
+          9
+        ]
+      ],
+      "plane": {
+        "image": "c13db70338693fb53dfab4700cce47d72dae865e5b19892283ee95d004186014",
+        "patch": "5f9f9b700745afe33574686a77d24b16822d09e629756e3aea325d96e6e1f55e",
+        "file": "UPDATE09.int",
+        "client": [
+          1024,
+          768
+        ],
+        "x": 96,
+        "y": 544,
+        "w": 832,
+        "h": 184
+      }
+    },
+    "amakano_ss_plus": {
+      "study": [
+        "甜蜜女友 SS+",
+        "amakano2SPlus.exe",
+        "原版与汉化入口分开。读中文后可匹配本地对照，未确认原版能显示日文。"
+      ],
+      "native": false,
+      "patches": [
+        "UPDATE09.int",
+        "UPDATE08.int"
+      ],
+      "copy": [
+        "甜蜜女友 (Amakano)/04_甜蜜女友 SS+",
+        "amakano2SPlus.exe",
+        [
+          7,
+          8,
+          9
+        ]
+      ]
+    },
+    "amakano_2": {
+      "study": [
+        "甜蜜女友 2",
+        "cs2.exe",
+        "当前缺独立日文程序，支持中文查词和本地对照。"
+      ],
+      "native": false,
+      "patches": [
+        "甜蜜女友2汉化补丁.exe"
+      ],
+      "copy": [
+        "甜蜜女友 (Amakano)/甜蜜女友2",
+        "cs2.exe",
+        []
+      ]
+    },
+    "amakano_2_plus": {
+      "study": [
+        "甜蜜女友 2+",
+        "cs2.exe",
+        "支持两种程序的画面识别和本地对照，日文显示待验证。"
+      ],
+      "native": false,
+      "patches": [
+        "amakano2plus_GPT4CHS.exe"
+      ],
+      "copy": [
+        "甜蜜女友 (Amakano)/甜蜜女友2+",
+        "cs2.exe",
+        []
+      ],
+      "blocked": "日文版需正版 SoftDenchi 运行库及有效授权，当前入口已停用",
+      "isolated": "amakano_2_plus_jp/アマカノ2+ ボイス特典付き限定版/アマカノ2+/cs2.exe"
+    },
+    "steam_1230140": {
+      "study": [
+        "ATRI -My Dear Moments-",
+        "ATRI-MyDearMoments-.exe",
+        "用游戏语言设置切换，支持本地对照。快捷键待实测。"
+      ],
+      "native": true
+    },
+    "steam_1388880": {
+      "study": [
+        "心跳文学部 Plus!",
+        "Doki Doki Literature Club Plus.exe",
+        "读取当前语言对白，支持本地对照。游戏内切换待实测。"
+      ]
+    },
+    "summer_pockets_rb": {
+      "study": [
+        "Summer Pockets RB",
+        "SiglusEngine.exe",
+        "当前为 Scene.chs 汉化版。支持画面查词与本地对照。未确认配套日文。"
+      ],
+      "native": false
+    },
+    "amagami_psp": {
+      "study": [
+        "圣诞之吻 PSP",
+        "PPSSPPWindows.exe",
+        "只读 ULJS00339 运行画面。当前镜像是否保留日文尚未确认。"
+      ],
+      "psp_id": "ULJS00339"
+    },
+    "summer_pockets_rb_jp": {
+      "isolated": "summer_pockets_rb_jp/SiglusEngine.exe",
+      "rejected": "859b4feee5e01fc156a3279153c70e12618458ff056c072e5c4b296fdcb329e5",
+      "reason": "当前日文引擎依赖非原版组件，请提供独立正版日文程序和配套资源"
+    }
+  },
+  "bilingual": {
+    "id": "summer_pockets_rb_bilingual_v2",
+    "base": "summer_pockets_rb",
+    "source": "Summer Pockets REFLECTION BLUE",
+    "package": "夏日纯臻汉化组V2.0最终版汉化补丁",
+    "zip": "Summer Pockets Reflection Blue 中日双语补丁/SPRB_中日双语补丁_v1_注音版.zip",
+    "dest": "Tools/SPRB_Bilingual_v2",
+    "backup": "_补丁与压缩包备份",
+    "manifest": "SPRB_backup_before_bilingual_v1.sha256.json",
+    "engine": "SiglusEngineGBK.exe",
+    "engine_sha": "ad5aef5edddf81f72ac854a5e076accc74e05a865370b290201b2465f5aecc46",
+    "base_files": {
+      "Scene.gbk": "ecd0c207034bce42fe52b50a9be4c4105816e0d4617e8e0040985c5556ca2316",
+      "Gameexe.gbk": "ae6e379a62b863f0f0651c3988f10f971788e979fe05d2a4dd5df304530a2619"
+    },
+    "annotated": {
+      "Scene.gbk": "cd47bb6466392c45f640dcab35db2a66ebb57bc29702481f362106e2c5913c4c",
+      "Gameexe.gbk": "aeb9058227c407a513ec6570ffa9be870e4b96c48cff8e77438b95941fc84743"
+    },
+    "assets": {
+      "bgm": [
+        ".owp"
+      ],
+      "g00": [
+        ".g00"
+      ],
+      "gan": [
+        ".gan"
+      ],
+      "koe": [
+        ".ovk"
+      ],
+      "mov": [
+        ".omv",
+        ".wmv"
+      ],
+      "wav": [
+        ".ogg",
+        ".wav"
+      ],
+      "dat": [
+        ".cgm",
+        ".dbs",
+        ".tcr",
+        ".ttf"
+      ]
+    },
+    "title": "Summer Pockets RB · 中日双语注音版",
+    "subtitle": "夏日口袋 REFLECTION BLUE · 纯臻 2.0 + v1 注音",
+    "cover": "covers/summer_pockets_rb.jpg",
+    "icon": "SummerPocketsRB.ico"
+  },
+  "legacy": {
+    "psp": "amagami_psp",
+    "keys": "steam_1144400",
+    "license": "amakano_2_plus",
+    "standalone": "summer_pockets_rb_jp"
+  },
+  "labels": [
+    [
+      "title",
+      "甜蜜女友Second Season",
+      "アマカノ ～Second Season～"
+    ],
+    [
+      "title",
+      "甜蜜女友Second Season＋",
+      "アマカノ ～Second Season～＋"
+    ],
+    [
+      "title",
+      "甜蜜女友+",
+      "アマカノ＋"
+    ],
+    [
+      "brand",
+      "海豹社软件",
+      "あざらしそふと"
+    ]
+  ]
+}

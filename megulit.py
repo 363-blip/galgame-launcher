@@ -72,19 +72,20 @@ def close_home(pid):
         scaling.u.PostMessageW(hwnd, 0x10, 0, 0)
 
 
-SS_IMAGE = "c13db70338693fb53dfab4700cce47d72dae865e5b19892283ee95d004186014"
-SS_PATCH = "5f9f9b700745afe33574686a77d24b16822d09e629756e3aea325d96e6e1f55e"
-
-
 def reading_profile(exe):
-    if exe != original_jp.target("amakano_ss") or original_jp.digest(exe) != SS_IMAGE:
-        return {}
-    import cs2_extract
-    patch = original_jp.source_dir("amakano_ss") / "UPDATE09.int"
-    profile = {"image": SS_IMAGE, "scenes": {}}
-    if patch.is_file() and original_jp.digest(patch) == SS_PATCH:
-        profile["scenes"] = cs2_extract.patch_scenes(patch)
-    return {"ss": profile}
+    from compatibility import GAMES
+    for gid, entry in GAMES.items():
+        plane = entry.get("plane")
+        if not plane or exe != original_jp.target(gid) or original_jp.digest(exe) != plane["image"]:
+            continue
+        import cs2_extract
+        patch = original_jp.source_dir(gid) / plane["file"]
+        area = {k: plane[k] for k in ("client","x","y","w","h")}
+        profile = {"image": plane["image"], "area": area, "scenes": {}}
+        if patch.is_file() and original_jp.digest(patch) == plane["patch"]:
+            profile["scenes"] = cs2_extract.patch_scenes(patch)
+        return {"ss": profile}
+    return {}
 
 
 class Desktop:
@@ -163,6 +164,14 @@ class Desktop:
             if home:
                 scaling.u.ShowWindowAsync(home, 7)  # SW_SHOWMINNOACTIVE, keep reader visible
             return result
+
+    def attach(self, tool, exe, title, pid):
+        with LOCK:
+            if scaling.path_for(pid) != exe:
+                raise RuntimeError("目标进程已变更")
+            self.open(tool)
+            return self.request("attach", timeout=65, exe=str(exe), title=title,
+                                pid=pid, until=int((time.time()+55)*1000))
 
     def close(self):
         with LOCK:

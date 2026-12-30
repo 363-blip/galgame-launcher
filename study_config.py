@@ -6,7 +6,8 @@ import re
 import tempfile
 import threading
 
-from learning import PROFILES, SENREN
+from learning import PROFILES
+import compatibility as compat
 
 CONFIG = Path(__file__).with_name('study-config.json')
 LOCK = threading.RLock()
@@ -21,8 +22,8 @@ def defaults(game):
     target = Path(game.get('launch_target') or '')
     if target.suffix.lower()=='.exe' and target.name not in exes:
         exes.append(target.name)
-    return dict(mode='native' if gid==SENREN or gid in PROFILES and game.get('launch_type')=='steam' else 'pairs',
-                jp_key='J' if gid==SENREN else None, zh_key='C' if gid==SENREN else None,
+    return dict(mode='native' if compat.profile(game).get('jp_key') or game.get('native_bilingual') is True or gid in PROFILES and game.get('launch_type')=='steam' else 'pairs',
+                jp_key=compat.profile(game).get('jp_key'), zh_key=compat.profile(game).get('zh_key'),
                 source='ocr', clipboard_lang='ja', debounce_ms=250, processes=exes)
 
 
@@ -69,7 +70,7 @@ def load():
 
 
 def eligible(game):
-    return game.get('launch_type')!='ppsspp' and game['id']!='amagami_psp'
+    return not compat.is_psp(game)
 
 
 def find(games,gid):

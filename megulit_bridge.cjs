@@ -26,7 +26,7 @@ async function register(root, req, call) {
       const original = JSON.parse(row.original || '{}');
       const redirect = sources.targetOf(db,row);
       if (!same(row.executable,exe) || original.library?.launchScript || original.library?.launchVia ||
-          (redirect && redirect !== row.id) || original.library?.source === 'steam')
+          (redirect && redirect !== row.id) || (req.action==='launch' && original.library?.source === 'steam'))
         throw Error('LIBRARY_CONFLICT');
       return row.removed_at == null ? row : null;
     } finally { db.close(); }
@@ -38,7 +38,7 @@ async function register(root, req, call) {
     if (!row || row.id !== saved.id) throw Error('LIBRARY_CONFLICT');
   }
   const id = row.id;
-  if (JSON.parse(row.original).library?.localeMode !== 'japanese')
+  if (req.action==='launch' && JSON.parse(row.original).library?.localeMode !== 'japanese')
     await call('game_locale_mode',{id,japanese:true});
   return id;
 }
@@ -61,7 +61,7 @@ function state(runtime) {
 async function launch(root,runtime,req,call,alive) {
   if (runtime.launchBusy || runtime.readerStatus().game) throw Error('LAUNCH_BUSY');
   // A study launch may only use the verified image, never an alternate loader.
-  const plan = require(path.join(root,'core/drm-wrap.cjs')).plan(req.exe);
+  const plan = req.action==='launch' && require(path.join(root,'core/drm-wrap.cjs')).plan(req.exe);
   if (plan && (plan.launchVia || (plan.executable && !same(plan.executable, req.exe))))
     throw Error('LIBRARY_CONFLICT');
   const id = await register(root,req,call);
@@ -80,6 +80,24 @@ async function launch(root,runtime,req,call,alive) {
   }
   if (!runtime.readerReady) throw Error('READER_TIMEOUT');
   if (!alive()) throw Error('CANCELLED');
+  if (req.action==='attach') {
+    // Keep Steam, arguments and locale handling with the originating launcher.
+    const {gameProcesses} = require(path.join(root,'services/game-process.cjs'));
+    const {openStore} = require(path.join(root,'services/store.cjs'));
+    const options = require(path.join(root,'services/launch-options.cjs'));
+    const db = openStore(root);
+    try {
+      return await options.run(db,root,runtime,id,choice,async ()=>{
+        const game = (await gameProcesses(root,req.exe)).find(g=>g.pid===req.pid);
+        if (!game || !alive()) throw Error('GAME_NOT_STARTED');
+        const {pid,started} = game;
+        runtime.playing = {id,executable:req.exe,pid,started};
+        runtime.prepareGame(req.exe);
+        runtime.bindLaunched(pid,started);
+        return {action:'launched',id,pid};
+      });
+    } finally { db.close(); }
+  }
   const result = await call('launch',{id,...choice});
   if (result.action !== 'launched' || !Number.isSafeInteger(result.pid))
     throw Error('GAME_NOT_STARTED');
@@ -106,7 +124,7 @@ function connect(root,runtime,{port,token}) {
         return;
       }
       if (req.action==='status') send(state(runtime));
-      else if (req.action==='launch')
+      else if (req.action==='launch' || req.action==='attach')
         send(await launch(root,runtime,req,call,()=>!socket.destroyed && Date.now()<req.until));
       else throw Error('INVALID_REQUEST');
     } catch (err) {

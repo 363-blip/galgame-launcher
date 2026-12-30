@@ -33,7 +33,7 @@ class LaunchTests(unittest.TestCase):
             b"<save>%USERPROFILE%\\%brand%\\%title%</save>")
         for name in ("scene.int", "fes.int", "config.int", "update01.int"):
             (self.src/name).write_bytes(b"KIF\0\x02\0\0\0__key__.dat\0")
-        for name in ("update04.int", "UPDATE09.int", "winmm.dll", "cs2_Crack.exe"):
+        for name in ("update04.int", "UPDATE09.int", "winmm.dll", "unlisted.exe"):
             (self.src/name).touch()
         jp.prepare(self.gid)
         self.spawn = Mock()
@@ -58,7 +58,7 @@ class LaunchTests(unittest.TestCase):
     def test_isolation(self):
         out = self.exe.parent
         self.assertTrue((out/"update01.int").is_file())
-        for name in ("update04.int", "UPDATE09.int", "winmm.dll", "cs2_Crack.exe",
+        for name in ("update04.int", "UPDATE09.int", "winmm.dll", "unlisted.exe",
                      self.zh.name, "save/manual"):
             self.assertFalse((out/name).exists())
         self.assertEqual((out/"config/startup.xml").read_bytes(), jp.LOCAL_SAVE)

@@ -16,7 +16,7 @@ def hira(s):
 class Readings:
     def __init__(self, games):
         self.paths = [Path(g['workdir'])/'dic' for g in games
-                      if g.get('id') in ('amakano_2','amakano_2_plus') and g.get('workdir')]
+                      if g.get('workdir') and (Path(g['workdir'])/'dic'/'sys.dic').is_file()]
 
     def _open(self, stack):
         folder = next((p for p in self.paths if (p/'sys.dic').is_file()), None)

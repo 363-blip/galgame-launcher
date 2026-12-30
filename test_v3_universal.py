@@ -13,7 +13,8 @@ import study_config as config
 
 ROOT=Path(__file__).resolve().parent
 NEW=dict(id='custom',title='Example',workdir='C:/Example',launch_target='C:/Example/start.exe')
-GAMES=json.loads((ROOT/'games.json').read_text('utf-8-sig'))+[NEW]
+from library_fixture import examples
+GAMES=examples()+[NEW]
 
 
 class Temporary(unittest.TestCase):
@@ -107,7 +108,7 @@ class HTTP(Temporary):
             self.assertEqual(report['by_method'],{'voice':1})
             self.assertEqual(report['inserted'],1)
             with patch.object(config,'get',return_value=self.request()['config']),patch.object(
-                    json,'loads',return_value=GAMES):
+                    server.launcher_tools,'read_library',return_value=GAMES):
                 app=runpy.run_path(str(ROOT/'study.pyw'))['start_clipboard'].__globals__
             # No real clipboard call, no event loop, no capture.
             self.assertEqual(app['TARGETS'][Path('C:/Example/story.exe')],'custom')

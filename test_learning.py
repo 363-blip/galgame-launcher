@@ -13,8 +13,10 @@ from learning import HERE, PROFILES, SENREN, targets, remember, vocabulary
 class LearningTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.env=runpy.run_path(str(HERE/'study.pyw'))['recognize'].__globals__
-        cls.games=json.loads((HERE/'games.json').read_text('utf-8-sig'))
+        from library_fixture import examples
+        cls.games = examples()
+        with patch("launcher_tools.read_library", return_value=cls.games):
+            cls.env=runpy.run_path(str(HERE/'study.pyw'))['recognize'].__globals__
 
     def test_directory_mapping(self):
         mapping=targets(self.games)
