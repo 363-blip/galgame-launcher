@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import uuid
 
+import launcher_tools
 import platforms
 
 
@@ -129,8 +130,10 @@ def matches(games, candidate):
         exact = [g for g in games if canonical(g.get("executable") or g.get("launch_target")) == canonical(exe)]
         if exact:
             return exact
-    folder = canonical(candidate.get("workdir"))
-    return [g for g in games if folder and canonical(g.get("workdir")) == folder
+    # Never infer a binding from a stale directory or a different named EXE.
+    folder = canonical(launcher_tools.launch_directory(candidate))
+    return [g for g in games if folder and canonical(launcher_tools.launch_directory(g)) == folder
+            and not (exe and g.get("launch_target") and kind != "steam" and g.get("launch_type") != "steam")
             and g.get("launch_type") != "ppsspp"
             and not (kind == g.get("launch_type") == "steam")]
 

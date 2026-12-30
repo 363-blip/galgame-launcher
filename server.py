@@ -137,7 +137,7 @@ def wait_for_le_game(exe, existing_pids=()):
     # LEProc can exit before the game creates its first window.
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        for hwnd, pid, _ in _enum_visible_windows():
+        for pid in {p for _, p in scaling.windows()}:
             if pid in existing_pids or scaling.path_for(pid) != exe:
                 continue
             handle = scaling.k.OpenProcess(0x100000, False, pid)
@@ -145,7 +145,13 @@ def wait_for_le_game(exe, existing_pids=()):
                 try:
                     if scaling.path_for(pid) != exe:
                         continue
+                    # A new LE process can start with a hidden mode selector.
+                    hwnd = scaling.reveal_game(pid, exe)
+                    if not hwnd:
+                        continue
                     _force_foreground_hwnd(hwnd)
+                    if scaling.authorization_dialog(pid):
+                        return False
                     return scaling.k.WaitForSingleObject(handle, 0xffffffff) == 0
                 finally:
                     scaling.k.CloseHandle(handle)
@@ -427,7 +433,7 @@ def enrich_game(game):
     g.setdefault("scaling_mode", "inherit")
     g.setdefault("megulit_game_id", None)
     ltype = g.get("launch_type", "exe")
-    workdir = g.get("workdir", "")
+    workdir = launcher_tools.launch_directory(g)
     target = g.get("launch_target", "")
 
     if ltype == "steam":
@@ -509,7 +515,7 @@ def default_reader_target(game):
         directory, exe = platforms.steam_target(game)
         return exe or find_best_exe(directory)
     if kind == "folder_auto":
-        return find_best_exe(game.get("workdir"), game.get("launch_target"))
+        return find_best_exe(launcher_tools.launch_directory(game), game.get("launch_target"))
     return game.get("launch_target")
 
 
@@ -630,7 +636,7 @@ def _launch(game_id, minimize_launcher, auto, variant="default"):
         except (OSError, ValueError) as exc:
             return False, f"中日双语注音版不可用：{exc}", None
     ltype = g.get("launch_type", "exe")
-    workdir = g.get("workdir", "")
+    workdir = launcher_tools.launch_directory(g)
     target = g.get("launch_target", "")
     args = g.get("launch_args") or []
 
@@ -645,8 +651,10 @@ def _launch(game_id, minimize_launcher, auto, variant="default"):
             return False, f"日文入口不可用：{exc}", None
 
     le_target = jp
-    before = _enum_visible_windows()
-    before_hwnds = [h for h, _, _ in before]
+    if jp or use_le:
+        existing_pids = {pid for _, pid in scaling.windows()}
+    else:
+        before_hwnds = [h for h, _, _ in _enum_visible_windows()]
     user32.AllowSetForegroundWindow(ASFW_ANY)
 
     try:
@@ -674,7 +682,9 @@ def _launch(game_id, minimize_launcher, auto, variant="default"):
             if folder_auto:
                 exe = find_best_exe(workdir, target)
             else:
-                exe = target if game_id == sprb_bilingual.ID or os.path.isfile(target) else find_best_exe(workdir)
+                if not target or not os.path.isfile(target):
+                    return False, f"找不到启动文件：{target}", None
+                exe = target
             if not exe:
                 if os.path.isdir(workdir):
                     os.startfile(workdir)
@@ -703,14 +713,14 @@ def _launch(game_id, minimize_launcher, auto, variant="default"):
             backup = auto and (jp is not None or enrich_game(g)["can_backup"])
             options = {}
             if le_target:
-                options = dict(japanese_copy=jp is not None, existing_pids={p for _, p, _ in before})
+                options = dict(japanese_copy=jp is not None, existing_pids=existing_pids)
             threading.Thread(target=track_session, args=(proc, game_id, backup, le_target),
                              kwargs=options, daemon=False).start()
         record_start(g, games)
         result = enrich_game(g)
         result["launched_variant"] = variant
-        if le_target:
-            result["resolved_target"] = str(le_target)
+        if le_target or ltype in ("exe", "folder_auto"):
+            result["resolved_target"] = str(le_target or exe)
         return True, msg, result
     except Exception as e:
         return False, f"启动失败：{e}", None
@@ -1137,7 +1147,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 game["effective_scaling_mode"] = preset
                 if preset != "off":
                     scale_game = game
-                    if game.get("game_pid") or game.get("launched_variant") == "ja" or uses_locale_emulator(game):
+                    if game.get("game_pid") or game.get("launch_type", "exe") in ("exe", "folder_auto"):
                         scale_game = dict(game, workdir=os.path.dirname(game["resolved_target"]))
                     msg += scaling.start(scale_game, preset)
             return self._send_json({"ok": ok, "message": msg, "game": game})
@@ -1171,9 +1181,12 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 raise ValueError("请在游戏退出后修改启动和存档路径")
             if "cover" in body and "hero" not in body and games[idx].get("hero") in ("", None, games[idx].get("cover")):
                 body["hero"] = body["cover"]
+            previous = games[idx].copy()
             for k in allowed:
                 if k in body:
                     games[idx][k] = body[k]
+            if any(previous.get(k) != games[idx].get(k) for k in ("launch_type", "launch_target", "workdir")):
+                games[idx]["workdir"] = launcher_tools.launch_directory(games[idx], previous)
             save_games(games)
             return self._send_json({"ok": True, "game": enrich_game(games[idx])})
 
@@ -1194,6 +1207,8 @@ class LauncherHandler(BaseHTTPRequestHandler):
             launch_type = body.get("launch_type", "exe")
             launch_target = (body.get("launch_target") or "").strip()
             workdir = (body.get("workdir") or "").strip()
+            workdir = launcher_tools.launch_directory(dict(launch_type=launch_type, launch_target=launch_target,
+                                                           workdir=workdir))
             if not workdir and launch_target and os.path.isfile(launch_target):
                 workdir = os.path.dirname(launch_target)
             save_dir = (body.get("save_dir") or "").strip() or workdir
@@ -1352,7 +1367,10 @@ def start_server(port=DEFAULT_PORT, auto_exit=False):
             missing_streak = 0
             while True:
                 recent_hb = (time.time() - LAST_HEARTBEAT) < 12
-                if recent_hb or ACTIVE or scaling.BUSY.is_set() or _launcher_window_exists():
+                # The authenticated desktop socket belongs to this server. A reopened
+                # launcher can reuse it only while its owner is alive.
+                if (recent_hb or ACTIVE or scaling.BUSY.is_set() or _launcher_window_exists()
+                        or megulit.desktop.connected()):
                     missing_streak = 0
                 else:
                     missing_streak += 1

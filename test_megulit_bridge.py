@@ -173,6 +173,18 @@ class DesktopProtocolTests(unittest.TestCase):
         return self.desktop.request("launch", exe=str(exe), title="SS",
                                     until=int((time.time()+5)*1000))
 
+    def test_expired_request_does_not_register_or_launch(self):
+        with self.assertRaisesRegex(RuntimeError, "CANCELLED"):
+            self.desktop.request("launch", generic=True, exe=str(self.exe), title="Test", until=1)
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_unready_reader_never_dispatches_game(self):
+        with self.assertRaisesRegex(RuntimeError, "READER_TIMEOUT"):
+            self.desktop.request("launch", generic=True, exe=str(self.exe), title="Test",
+                                 until=int(time.time()*1000) + 900)
+        self.assertEqual((self.root / "calls").read_text().splitlines(), ["save_game", "launch_prepare"])
+        self.assertFalse(self.desktop.status()["ready"])
+
     def test_real_protocol_and_reuse(self):
         status = self.desktop.status()
         self.assertFalse(status["ready"])

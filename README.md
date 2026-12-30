@@ -1,8 +1,10 @@
-# Galgame 启动器 · V4.0
+# Galgame 启动器 · V4.1
 
 Windows 本地游戏库，支持本地程序、Steam 和 PPSSPP。启动器用 Python 管理游戏信息、游玩记录和存档快照，在本机浏览器中显示界面。需要阅读辅助、转区或超分时，可以接入自己安装的工具。
 
-V4.0 的工具路径、库同步和通用联动均已提供后端接口。前端接入进度以当前界面为准，调用示例和返回字段见 [STUDY_API.md](STUDY_API.md)。
+V4.1 已集成工具体检与官方直链、MeguLit 批量扫盘/生词成长统计、单游戏超分覆盖、安全 NTFS 硬链接去重，以及启动器关闭时防止孤儿 MeguLit 残留和 `launch_target` / `workdir` 自动同步修复（150/150 单元测试通过）。接口详情见 [STUDY_API.md](STUDY_API.md)。
+
+> **说明**：本项目为纯 AI Coding 实践开源项目，个人精力与额度有限，后续可能难以持续更新。欢迎提 Issue 报 Bug、Fork 或 PR 一起完善。
 
 ## 快速开始
 

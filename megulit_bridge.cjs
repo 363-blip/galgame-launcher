@@ -66,6 +66,7 @@ function state(runtime) {
 }
 
 async function launch(root,runtime,req,call,alive) {
+  if (!alive()) throw Error('CANCELLED');
   if (runtime.launchBusy || runtime.readerStatus().game) throw Error('LAUNCH_BUSY');
   // A study launch may only use the verified image, never an alternate loader.
   const plan = !req.generic && req.action==='launch' && require(path.join(root,'core/drm-wrap.cjs')).plan(req.exe);
@@ -89,12 +90,15 @@ async function launch(root,runtime,req,call,alive) {
   }
   const choice = await call('launch_prepare',{id,...selection});
   if (choice.mode !== 'learn' || runtime.libraryOnly()) throw Error('LEARNING_DISABLED');
-  for (let n=0; n<150 && !runtime.readerReady; n++) {
+  // Allow a cold WebView to use the remaining request budget, reserving
+  // time for the handoff. Never dispatch a game after the caller has gone.
+  const readyUntil = Math.min(req.until - 1000, Date.now() + 45000);
+  for (let n=0; !runtime.readerReady; n++) {
     if (!alive()) throw Error('CANCELLED');
+    if (Date.now() >= readyUntil) throw Error('READER_TIMEOUT');
     if (n%25===0) runtime.emit('reader-wanted',{reason:'overlay'});
     await sleep(160);
   }
-  if (!runtime.readerReady) throw Error('READER_TIMEOUT');
   if (!alive()) throw Error('CANCELLED');
   if (req.action==='attach') {
     // Keep Steam, arguments and locale handling with the originating launcher.

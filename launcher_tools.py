@@ -127,6 +127,24 @@ def update(body):
         return describe()
 
 
+def launch_directory(game, previous=None):
+    """Resolve local EXE directories lexically, without probing or rewriting the library."""
+    folder = game.get("workdir", "")
+    if game.get("launch_type", "exe") not in ("exe", "folder_auto"):
+        return folder
+    target = Path(os.path.normpath(game.get("launch_target") or ""))
+    if not target.is_absolute() or target.suffix.lower() != ".exe":
+        return folder
+    # A configured game root may intentionally contain a bin/ subdirectory.
+    # On edit, an unchanged default directory follows the old EXE even into bin/.
+    root = Path(os.path.normpath(folder or ""))
+    if previous and root == Path(previous.get("workdir") or ""):
+        old = Path(previous.get("launch_target") or "")
+        if old != target and root == old.parent:
+            return str(target.parent)
+    return folder if target.parent.is_relative_to(root) else str(target.parent)
+
+
 def read_library(file):
     file = Path(file)
     if not file.exists():

@@ -38,6 +38,7 @@ class GenericLaunchTests(unittest.TestCase):
         self.enterContext(patch.object(server.snapshots, "save_library"))
         self.backup = self.enterContext(patch.object(server.snapshots, "snapshot"))
         self.scale = self.enterContext(patch.object(server.scaling, "start", return_value=""))
+        self.windows = self.enterContext(patch.object(server.scaling, "windows", return_value=[(1, 10)]))
         self.http = self.enterContext(server.ThreadingHTTPServer(
             ("127.0.0.1", 0), server.LauncherHandler))
         worker = threading.Thread(target=self.http.serve_forever, args=(.02,), daemon=True)
@@ -179,6 +180,45 @@ class GenericLaunchTests(unittest.TestCase):
         server.spawn_foreground.assert_called_once_with([str(self.exe)], cwd=str(self.folder))
         self.assertFalse(self.profile.exists())
 
+    def test_edit_moves_default_workdir_but_keeps_save_and_binding(self):
+        game = self.add(workdir=str(self.exe.parent), megulit_game_id="pinned")
+        new = self.exe.parent / "日本語" / "Novel.exe"
+        new.parent.mkdir()
+        new.touch()
+        self.request("update_game", dict(id=game["id"], launch_target=new.as_posix()))
+        stored, = server.load_games()
+        self.assertEqual(Path(stored["workdir"]), new.parent)
+        self.assertEqual(stored["save_dir"], str(self.save))
+        self.assertEqual(stored["megulit_game_id"], "pinned")
+        self.request("update_game", dict(id=game["id"], launch_target=str(self.exe),
+                                         workdir=str(new.parent)))
+        self.assertEqual(Path(server.load_games()[0]["workdir"]), self.exe.parent)
+
+    def test_legacy_stale_directory_direct_and_le(self):
+        new = self.folder.parent / "別のゲーム" / "Game.exe"
+        new.parent.mkdir()
+        new.touch()
+        for le in (False, True):
+            with self.subTest(le=le):
+                game = self.add(use_locale_emulator=le)
+                games = server.load_games()
+                games[0]["launch_target"] = new.as_posix()
+                server.save_games(games)
+                result = self.request("launch", dict(id=game["id"], scaling="lite"))
+                self.assertTrue(result["ok"], result)
+                call = server.spawn_foreground.call_args
+                self.assertEqual(Path(call.kwargs["cwd"]), new.parent)
+                self.assertEqual(Path(call.args[0][-1]), new)
+                self.assertEqual(Path(self.scale.call_args.args[0]["workdir"]), new.parent)
+                self.assertEqual(server.load_games()[0]["save_dir"], str(self.save))
+
+    def test_missing_explicit_target_does_not_launch_old_exe(self):
+        game = self.add()
+        self.request("update_game", dict(id=game["id"], launch_target=str(self.exe.with_name("lost.exe"))))
+        self.assertFalse(self.request("launch", dict(id=game["id"]))["ok"])
+        server.spawn_foreground.assert_not_called()
+        self.shell.assert_not_called()
+
     def test_le_tracks_game_and_backs_up_configured_save(self):
         game = self.add(use_locale_emulator=True, launch_args=["-lang", "ja JP"])
         gid = game["id"]
@@ -192,17 +232,19 @@ class GenericLaunchTests(unittest.TestCase):
         self.assertEqual(body["game"]["workdir"], str(self.folder))
         self.assertFalse(self.request("launch", dict(id=gid))["ok"])
         job = server.threading.Thread.call_args.kwargs
-        server._enum_visible_windows.return_value = [
-            (1, 10, "existing"), (2, 11, "LEProc"), (3, 12, "game")]
+        self.windows.return_value = [(1, 10), (2, 11), (3, 12)]
         kernel = Mock()
         kernel.WaitForSingleObject.return_value = 0
         with patch.object(server.scaling, "k", kernel), \
+             patch.object(server.scaling, "reveal_game", return_value=3) as reveal, \
+             patch.object(server.scaling, "authorization_dialog", return_value=None), \
              patch.object(server.scaling, "path_for", side_effect=lambda pid:
                           self.le if pid == 11 else self.exe), \
              patch.object(server, "_force_foreground_hwnd") as focus, \
              patch.object(server, "time") as clock:
             clock.monotonic.side_effect = [100, 100, 101, 152]
             job["target"](*job["args"], **job["kwargs"])
+        reveal.assert_called_once_with(12, self.exe)
         focus.assert_called_once_with(3)
         kernel.OpenProcess.assert_called_once_with(0x100000, False, 12)
         kernel.WaitForSingleObject.assert_called_once()
@@ -213,6 +255,21 @@ class GenericLaunchTests(unittest.TestCase):
         source, automatic = self.backup.call_args.args
         self.assertTrue(automatic)
         self.assertEqual((source["id"], source["save_dir"]), (gid, str(self.save)))
+
+    def test_le_authorization_dialog_is_not_a_game_session(self):
+        gid = self.add(use_locale_emulator=True)["id"]
+        self.request("launch", dict(id=gid, auto_backup=True))
+        job = server.threading.Thread.call_args.kwargs
+        self.windows.return_value = [(1, 10), (3, 12)]
+        kernel = Mock()
+        with patch.multiple(server.scaling, k=kernel, path_for=Mock(return_value=self.exe),
+                            reveal_game=Mock(return_value=3), authorization_dialog=Mock(return_value=3)), \
+                patch.object(server, "_force_foreground_hwnd"):
+            job["target"](*job["args"], **job["kwargs"])
+        kernel.WaitForSingleObject.assert_not_called()
+        kernel.CloseHandle.assert_called_once()
+        self.assertNotIn(gid, server.ACTIVE)
+        self.backup.assert_not_called()
 
     def test_folder_auto_keeps_existing_profile(self):
         self.profile.write_bytes(b"custom profile")

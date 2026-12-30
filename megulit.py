@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import select
 import socket
 import sqlite3
 import subprocess
@@ -19,6 +20,7 @@ LOCK = threading.RLock()
 ERRORS = {
     "LEARNING_DISABLED": "请先在 MeguLit 中启用学习模式",
     "READER_TIMEOUT": "阅读层未就绪，已取消启动",
+    "CANCELLED": "MeguLit 请求已过期或连接已断开，请检查阅读层状态",
     "LAUNCH_BUSY": "已有游戏绑定 MeguLit",
     "LIBRARY_CONFLICT": "库中存在其他版本的启动映射，已阻止串版",
     "STEAM_MISMATCH": "未识别到对应的 Steam 安装，请在 MeguLit 中添加并绑定此游戏",
@@ -59,7 +61,9 @@ def accept(listener, proc, token):
         except (OSError, ValueError):
             pass
         link.close()
-    raise RuntimeError("MeguLit 桌面服务未连接，请检查版本及普通权限启动设置")
+    if proc.poll() is not None:
+        raise RuntimeError("MeguLit 在握手前退出，请检查是否已在后台运行或发生了权限切换")
+    raise RuntimeError("MeguLit 桌面服务 35 秒内未连接，请退出该实例并检查版本及普通权限设置")
 
 
 def home_window(pid):
@@ -121,12 +125,26 @@ class Desktop:
     def __init__(self):
         self.proc = self.link = self.tool = None
 
+    def connected(self):
+        """Check the owned session without sending a request or consuming a reply."""
+        with LOCK:
+            if not self.link or not self.proc or self.proc.poll() is not None:
+                return False
+            try:
+                if not select.select([self.link], [], [], 0)[0] or self.link.recv(1, socket.MSG_PEEK):
+                    return True
+            except (OSError, ValueError):
+                pass
+            self.link.close()
+            self.link = None
+            return False
+
     def open(self, tool, *, library_only=False):
         """Return True for a new process. A shortcut may reuse a standalone library."""
         if self.proc and self.proc.poll() is None:
             if self.tool and tool != self.tool:
                 raise RuntimeError("MeguLit 路径已更改，请先退出原实例")
-            if self.link or library_only:
+            if library_only or self.connected():
                 return False
             raise RuntimeError("联动已断开，请退出 MeguLit 后重试")
         if self.link:
@@ -135,7 +153,7 @@ class Desktop:
         if any(scaling.path_for(p) == tool for p in {p for _, p in scaling.windows()}):
             if library_only:
                 return False
-            raise RuntimeError("检测到独立运行的 MeguLit，请先退出该实例，再从此处启动")
+            raise RuntimeError("MeguLit 已运行但未连接当前启动器，请完全退出 MeguLit 后从启动器重试")
         root = tool.parent
         if not all(p.is_file() for p in (tool, BRIDGE, BRIDGE.with_name("megulit_ss.cjs"), root/"services/server.cjs",
                                          root/"services/runtime.cjs", root/"runtime/node.exe")):
@@ -175,10 +193,11 @@ class Desktop:
             try:
                 self.link.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode())
                 result = receive(self.link)
-            except (ValueError, OSError):
+            except (ValueError, OSError) as exc:
                 self.link.close()
                 self.link = None
-                raise
+                reason = "响应超时" if isinstance(exc, TimeoutError) else "通信中断"
+                raise RuntimeError(f"MeguLit {reason}，请先确认游戏是否已启动，完全退出 MeguLit 后再重试") from exc
             if "error" in result:
                 code = result["error"]
                 raise RuntimeError(ERRORS.get(code, "MeguLit 启动失败") + f" ({code})")

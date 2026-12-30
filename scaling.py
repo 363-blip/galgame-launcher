@@ -315,7 +315,8 @@ def watch(root, preset, target=None, game_pid=None):
             if count>=3:
                 break
         else:
-            log("60 秒内没有符合条件的游戏窗口")
+            log(f"60 秒内没有符合条件的游戏窗口 目标={target.name if target else root.name} "
+                f"PID={game_pid or '未指定'} 尝试切换窗口化={tried_windowed}")
             return
         h,pid,path,cls,width,height=hit
         game_handle=k.OpenProcess(0x100000,False,pid)
@@ -347,15 +348,16 @@ def watch(root, preset, target=None, game_pid=None):
 def start(game,preset):
     if preset not in PRESETS or game.get("launch_type")=="ppsspp":
         return ""
-    root=Path(game.get("workdir") or os.path.dirname(game.get("launch_target","")))
+    pid = game.get("game_pid")
+    local = game.get("launch_type", "exe") in ("exe", "folder_auto")
+    image = game.get("resolved_target") or (game.get("launch_target") if local else None)
+    target = Path(image) if image and (local or pid) else None
+    root = target.parent if target else Path(game.get("workdir") or "")
     if not root.is_absolute() or not root.is_dir() or not (tool_dir()/"Magpie.exe").is_file():
         return " · 缺少超分工具或游戏目录"
     if not LOCK.acquire(False):
         return " · 超分正在服务其他游戏"
     BUSY.set()
-    pid = game.get("game_pid")
-    exact = game.get("launched_variant") == "ja" or pid or game.get("use_locale_emulator")
-    target = game.get("resolved_target") if exact else None
-    threading.Thread(target=watch,args=(root.resolve(),preset,Path(target) if target else None,pid),
+    threading.Thread(target=watch,args=(root.resolve(),preset,target,pid),
                      daemon=False).start()
     return " · 等待窗口化游戏"

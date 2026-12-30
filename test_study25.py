@@ -16,14 +16,16 @@ IDS = ('amakano_1','amakano_1_plus','amakano_ss','amakano_ss_plus','amakano_2',
        'amakano_2_plus','summer_pockets_rb','steam_1144400','steam_1277930',
        'steam_1829980','steam_2458530','steam_1230140','steam_1388880')
 from library_fixture import examples
-LOCAL = [g for g in server.launcher_tools.read_library(ROOT/'games.json') if g['id'] in IDS]
-GAMES = LOCAL if {g['id'] for g in LOCAL} == set(IDS) else [g for g in examples() if g['id'] in IDS]
+GAMES = [g for g in examples() if g['id'] in IDS]
+LOCAL_DICTIONARIES = [dict(workdir=g.get('workdir')) for g in server.launcher_tools.read_library(ROOT/'games.json')
+                      if g['id'] in IDS]
 SAMPLE = ('今日は図書館に行きます。','今天要去图书馆。')
 
 
 class Study25(unittest.TestCase):
     def setUp(self):
         self.db = Path(self.enterContext(tempfile.TemporaryDirectory()))/'pairs.db'
+        self.enterContext(patch.object(server.launcher_tools, 'read_library', return_value=GAMES))
 
     def test_scope_and_keys(self):
         self.assertEqual({g['id'] for g in GAMES},set(IDS))
@@ -62,20 +64,27 @@ class Study25(unittest.TestCase):
         self.assertFalse(bad.parse('試験'))
 
     def test_local_lexicon(self):
-        d=readings.Readings(GAMES)
+        d=readings.Readings(LOCAL_DICTIONARIES)
         if not any((p/'sys.dic').exists() for p in d.paths):
             self.skipTest('optional dictionary absent')
         parts=d.parse('図書館でご飯を食べた。')
         self.assertTrue(any(x[1:3]==('図書館','としょかん') for x in parts))
         self.assertTrue(any(x[3]=='食べる' for x in parts))
 
+    def installed_examples(self):
+        # Never probe or forward a user's real executable to a launch test.
+        for game in GAMES:
+            folder = self.db.parent / game["id"]
+            folder.mkdir()
+            exe = folder / (learning.PROFILES[game["id"]][1].split("|")[0] if game["launch_type"] == "steam"
+                            else "Example.exe")
+            exe.touch()
+            yield dict(game, workdir=str(folder), launch_target=str(exe) if game["launch_type"] == "exe"
+                       else game["launch_target"])
+
     def test_launch_with_damaged_study(self):
         # Mock every effect, including shell launches, tracking and library updates.
-        for game in GAMES:
-            if GAMES is not LOCAL and game["launch_type"] == "exe":
-                exe = self.db.parent / (game["id"] + ".exe")
-                exe.touch()
-                game = dict(game, workdir=str(exe.parent), launch_target=str(exe))
+        for game in self.installed_examples():
             gid=game['id']
             with self.subTest(game=gid), patch.multiple(server,
                     PROFILES={gid:()},load_games=Mock(return_value=[dict(game)]),save_games=Mock(),
@@ -93,11 +102,11 @@ class Study25(unittest.TestCase):
                     steam.assert_not_called()
 
 
-    @unittest.skipUnless(GAMES is LOCAL, "optional installed library")
-    def test_real_window_paths(self):
-        allowed=learning.targets(GAMES)
+    def test_installed_window_paths(self):
+        games = list(self.installed_examples())
+        allowed=learning.targets(games)
         self.assertEqual(set(allowed.values()),set(IDS))
-        for game in GAMES:
+        for game in games:
             with self.subTest(game=game['id']):
                 matches=[p for p,g in allowed.items() if g==game['id'] and p.is_file()]
                 self.assertTrue(matches)

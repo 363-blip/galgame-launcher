@@ -24,6 +24,23 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaises(ConnectionError):
                 megulit.receive(b)
 
+    def test_managed_session_survives_ui_close_but_not_socket_loss(self):
+        desktop = megulit.Desktop()
+        desktop.proc = Mock(**{"poll.return_value": None})
+        peer, desktop.link = socket.socketpair()
+        with peer, desktop.link, patch.object(megulit.subprocess, "Popen") as spawn:
+            self.assertTrue(desktop.connected())
+            self.assertFalse(desktop.open(Path("managed.exe")))
+            peer.close()
+            self.assertFalse(desktop.connected())
+            with self.assertRaisesRegex(RuntimeError, "断开"):
+                desktop.open(Path("managed.exe"))
+            spawn.assert_not_called()
+
+    def test_exit_before_handshake_is_distinct_from_timeout(self):
+        with self.assertRaisesRegex(RuntimeError, "握手前退出"):
+            megulit.accept(Mock(), Mock(**{"poll.return_value": 1}), "token")
+
     def test_invalid_peer_rejected(self):
         listener = Mock()
         peer, valid = Mock(), Mock()
@@ -66,6 +83,16 @@ class BridgeTests(unittest.TestCase):
 
 
 class ScalingTests(unittest.TestCase):
+    def test_plain_launch_uses_resolved_image_even_with_stale_root(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(scaling, "TOOL", Path(tmp)), \
+                patch.object(scaling.threading, "Thread") as thread:
+            (Path(tmp) / "Magpie.exe").touch()
+            exe = Path(tmp).resolve() / "Game.exe"
+            game = dict(launch_type="exe", workdir=str(exe.parent / "old"), resolved_target=str(exe))
+            with patch.object(scaling, "LOCK", Mock()), patch.object(scaling, "BUSY"):
+                scaling.start(game, "lite")
+            self.assertEqual(thread.call_args.kwargs["args"], (exe.parent, "lite", exe, None))
+
     def test_foreground_reader_and_unrelated_windows(self):
         root = Path("games")
         exe = root / "game.exe"

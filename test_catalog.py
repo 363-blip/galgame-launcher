@@ -101,6 +101,16 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(found["candidates"][0]["megulit_game_id"], "mine")
             self.assertEqual(self.before, self.db.read_bytes())
 
+    def test_stale_folder_cannot_bind_an_old_edition(self):
+        new = self.root / "New" / "game.exe"
+        new.parent.mkdir()
+        new.touch()
+        game = dict(self.game, launch_target=str(new))
+        self.assertEqual(megulit.library_target(self.tool, game, lambda: new), (new, None))
+        server.save_games([game])
+        self.assertFalse(self.request("import_games", dict(all=True))["bound"])
+        self.assertFalse(next(g for g in server.load_games() if g["id"]=="first").get("megulit_game_id"))
+
     def test_ambiguous_folder_never_picks_first(self):
         server.save_games([dict(self.game, launch_target="", launch_type="folder_auto")])
         other = self.exe.parent / "alternate.exe"
