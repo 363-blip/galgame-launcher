@@ -6,6 +6,12 @@ V4.1 已集成工具体检与官方直链、MeguLit 批量扫盘/生词成长统
 
 > **说明**：本项目为纯 AI Coding 实践开源项目，个人精力与额度有限，后续可能难以持续更新。欢迎提 Issue 报 Bug、Fork 或 PR 一起完善。
 
+## 界面预览
+
+![启动器首页（樱夜星梦主题与游戏书架）](docs/preview_home.jpg)
+
+![偏好设置（主题 / 樱花特效 / Magpie 超分 / 四大工具一键体检）](docs/preview_settings.jpg)
+
 ## 快速开始
 
 1. 安装 [Windows 版 Python](https://www.python.org/downloads/windows/) 3.11 或更高版本，保留 Tcl/Tk。推荐使用 Edge 或 Chrome。
