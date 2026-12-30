@@ -140,8 +140,8 @@ def configure(path, cls, preset, *, reading=False):
         frameRateLimiterEnabled=True,maxFrameRate=60.0,croppingEnabled=False,
         graphicsCardId=dict(idx=-1,vendorId=0,deviceId=0)))
     if reading:
-        # Windowed scaling + DWM composition keeps independent reader surfaces usable.
-        profiles[-1].update(autoScale=2, disableDirectFlip=True)
+        # autoScale=1 fills the monitor. Keep DWM composing the reader over Magpie.
+        profiles[-1].update(disableDirectFlip=True, fullscreenInitialToolbarState=0)
     save(cfg,data)
     return True
 

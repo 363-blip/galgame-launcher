@@ -999,7 +999,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 auto=bool(body.get("auto_backup")), variant=body.get("variant", "default"),
                 with_megulit=body.get("with_megulit", False))
             if ok and game:
-                preset = body.get("scaling")
+                preset = body.get("scaling", "quality" if body.get("with_megulit") else None)
                 if isinstance(preset, str):
                     scale_game = game
                     if game.get("launched_variant") == "ja" or uses_locale_emulator(game):

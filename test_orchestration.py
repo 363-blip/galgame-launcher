@@ -90,7 +90,8 @@ class ScalingTests(unittest.TestCase):
             cfg.write_text(json.dumps(data))
             self.assertTrue(scaling.configure(Path("game.exe"),"game","simple",reading=True))
             temp = json.loads(cfg.read_text("utf8"))["profiles"][-1]
-            self.assertEqual(temp["autoScale"], 2)
+            self.assertEqual(temp["autoScale"], 1)
             self.assertTrue(temp["disableDirectFlip"])
+            self.assertEqual(temp["fullscreenInitialToolbarState"], 0)
             scaling.cleanup()
             self.assertEqual(json.loads(cfg.read_text("utf8"))["profiles"], [profile])

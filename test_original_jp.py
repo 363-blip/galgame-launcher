@@ -165,9 +165,12 @@ class LaunchTests(unittest.TestCase):
         body = dict(id=self.gid, variant="ja", with_megulit=True)
         with patch.object(server.megulit.desktop, "launch", return_value={"pid": 412, "id": "ml"}) as link, \
              patch.object(server.scaling, "path_for", return_value=self.exe), \
+             patch.object(server.scaling, "start", return_value="") as scale, \
              patch.object(server.scaling, "k"):
             result = self.post(body)
             self.assertTrue(result["ok"], result)
+            self.assertEqual(scale.call_args.args[1], "quality")
+            self.assertEqual(scale.call_args.args[0]["game_pid"], 412)
             self.assertEqual(result["game"]["game_pid"], 412)
             link.assert_called_once_with(self.tool, self.exe, "SS")
             self.assertFalse(self.post(body)["ok"])
