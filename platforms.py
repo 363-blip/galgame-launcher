@@ -83,28 +83,46 @@ def locale_command(exe, args):
     return [str(le), *options, str(exe), *(subprocess.list2cmdline([a]) for a in args)]
 
 
-def steam_folder(appid):
-    """Ask the local Steam installation for the library owning this AppID."""
-    if not re.fullmatch(r"[0-9]{1,10}", str(appid)):
-        raise ValueError("Steam 需要数字 AppID")
+def steam_libraries():
     import winreg
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
-            root = Path(winreg.QueryValueEx(k,"SteamPath")[0])
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+            root = Path(winreg.QueryValueEx(key, "SteamPath")[0])
     except OSError:
-        return ""
+        return []
     roots = [root]
-    config = root / "steamapps/libraryfolders.vdf"
-    if config.is_file():
-        data = config.read_text("utf-8-sig",errors="replace")
-        roots += [Path(v.replace("\\\\","\\")) for v in re.findall(r'"path"\s+"([^"]+)"',data)]
-    for lib in roots:
-        manifest = lib / "steamapps" / f"appmanifest_{appid}.acf"
-        if manifest.is_file():
-            match = re.search(r'"installdir"\s+"([^"\\/:]+)"',manifest.read_text("utf-8-sig",errors="replace"))
-            if match and match[1] not in (".",".."):
-                return str(lib / "steamapps/common" / match[1])
-    return ""
+    try:
+        data = (root / "steamapps/libraryfolders.vdf").read_text("utf-8-sig", errors="replace")
+        roots.extend(Path(v.replace("\\\\", "\\")) for v in re.findall(r'"path"\s+"([^"]+)"', data))
+    except OSError:
+        pass
+    return list(dict.fromkeys(lib / "steamapps" for lib in roots if lib.is_absolute()))
+
+
+def steam_items(appid=None):
+    if appid is not None and not re.fullmatch(r"[1-9][0-9]{0,9}", str(appid)):
+        raise ValueError("Steam 需要数字 AppID")
+    for lib in steam_libraries():
+        for manifest in lib.glob(f"appmanifest_{appid or '*'}.acf"):
+            try:
+                data = manifest.read_text("utf-8-sig", errors="replace")
+                fields = dict(re.findall(r'"(appid|name|installdir)"\s+"([^"]+)"', data))
+                key = fields["appid"]
+                folder = fields["installdir"]
+                if (not re.fullmatch(r"[1-9][0-9]{0,9}", key)
+                        or manifest.stem != "appmanifest_" + key
+                        or Path(folder).name != folder or folder in (".", "..") or ":" in folder):
+                    continue
+                path = lib / "common" / folder
+                if path.is_dir():
+                    yield dict(title=fields.get("name", folder), workdir=str(path), platform="Steam",
+                               launch_type="steam", launch_target=key, source="steam")
+            except (KeyError, OSError, ValueError):
+                continue
+
+
+def steam_folder(appid):
+    return next((g["workdir"] for g in steam_items(appid)), "")
 
 
 def steam_target(game):

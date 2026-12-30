@@ -6,6 +6,7 @@ import sprb_bilingual
 import launcher_tools
 import compatibility
 import platforms
+import catalog
 # Study is optional. A damaged helper must never prevent a game launch.
 try:
     from learning import PROFILES
@@ -77,6 +78,9 @@ def validate_launch_options(body):
     for key in ("steam_exe","workdir","launch_target","save_dir","psp_id"):
         if key in body and not isinstance(body[key],str):
             raise ValueError(key + " 需要字符串")
+    mid = body.get("megulit_game_id")
+    if mid is not None and (not isinstance(mid, str) or not re.fullmatch(r"[\w.:-]{1,160}", mid)):
+        raise ValueError("megulit_game_id 需要有效 ID 或 null")
     if body.get("psp_id") and not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", body["psp_id"]):
         raise ValueError("psp_id 格式无效")
     if type(body.get("use_locale_emulator", False)) is not bool:
@@ -399,6 +403,7 @@ def enrich_game(game):
     g = dict(game)
     g.setdefault("use_locale_emulator", False)
     g.setdefault("native_bilingual", None)
+    g.setdefault("megulit_game_id", None)
     ltype = g.get("launch_type", "exe")
     workdir = g.get("workdir", "")
     target = g.get("launch_target", "")
@@ -476,21 +481,35 @@ def enrich_game(game):
     return g
 
 
+def default_reader_target(game):
+    kind = game.get("launch_type", "exe")
+    if kind == "steam":
+        directory, exe = platforms.steam_target(game)
+        return exe or find_best_exe(directory)
+    if kind == "folder_auto":
+        return find_best_exe(game.get("workdir"), game.get("launch_target"))
+    return game.get("launch_target")
+
+
 def launch_game_by_id(game_id, minimize_launcher=True, auto=False, variant="default",
                       with_megulit=False):
     with DATA_LOCK:
         if variant not in ("default", "ja"):
             return False, "无效启动版本", None
-        if type(with_megulit) is not bool or (with_megulit and variant != "ja"):
-            return False, "with_megulit 须为布尔值，且只能在日文版启用", None
+        if type(with_megulit) is not bool:
+            return False, "with_megulit 须为布尔值", None
         if game_id in ACTIVE or time.monotonic() < COOLDOWN.get(game_id, 0):
             return False, "游戏已运行或正在启动", None
         if not with_megulit:
             return _launch(game_id, minimize_launcher, auto, variant)
         game = next((g for g in load_games() if g["id"] == game_id), None)
-        if not game or native_bilingual(game) is not False:
+        japanese = variant == "ja"
+        if not game or (japanese and native_bilingual(game) is not False):
             return False, "未配置外部学习入口", None
-        if not reader_exe().is_file():
+        if game.get("launch_type", "exe") not in ("exe", "folder_auto", "steam"):
+            return False, "仅支持本地或 Steam 游戏联动", None
+        tool = reader_exe()
+        if not tool.is_file():
             return False, "未找到 MeguLit.exe", None
         if not STUDY_LOCK.acquire(False):
             return False, "MeguLit 正在启动游戏", None
@@ -499,11 +518,23 @@ def launch_game_by_id(game_id, minimize_launcher=True, auto=False, variant="defa
     tracking = False
     handle = None
     try:
-        exe = original_jp.check(game, full=True)
+        options = {}
+        if japanese:
+            exe = original_jp.check(game, full=True)
+        else:
+            if game_id == original_jp.SUMMER:
+                original_jp.check(game, full=True)
+            if game_id == sprb_bilingual.ID:
+                sprb_bilingual.verify_entry(game)
+            exe, mid = megulit.library_target(tool, game, lambda: default_reader_target(game))
+            steam_id = str(game["launch_target"]) if game.get("launch_type") == "steam" else None
+            options = dict(generic=True, game_id=mid, steam_id=steam_id)
         if minimize_launcher:
             minimize_launcher_window()
         user32.AllowSetForegroundWindow(ASFW_ANY)
-        info = megulit.desktop.launch(MEGULIT, exe, game["title"])
+        info = megulit.desktop.launch(tool, exe, game["title"], **options)
+        if not japanese:
+            exe = Path(info.get("image") or exe)
         pid = info["pid"]
         handle = scaling.k.OpenProcess(0x100000, False, pid)
         if not handle or scaling.path_for(pid) != exe:
@@ -518,19 +549,26 @@ def launch_game_by_id(game_id, minimize_launcher=True, auto=False, variant="defa
             if dialog and dialog == scaling.authorization_dialog(pid):
                 _force_foreground_hwnd(dialog)
             return False, "SdWrap 授权窗口阻止启动，请检查正版 SoftDenchi 授权和运行库", None
+        if auto and not japanese:
+            try:
+                snapshots.paths(game)
+            except (OSError, ValueError):
+                auto = False
         threading.Thread(target=track_session, args=(None, game_id, auto, exe),
-                         kwargs=dict(japanese_copy=True, game_handle=handle), daemon=False).start()
+                         kwargs=dict(japanese_copy=japanese, game_handle=handle), daemon=False).start()
         tracking = True
         with DATA_LOCK:
             games = load_games()
             current = next(g for g in games if g["id"] == game_id)
+            if not japanese and not current.get("megulit_game_id"):
+                current["megulit_game_id"] = info["id"]
             record_start(current, games)
             result = enrich_game(current)
-        result.update(launched_variant="ja", resolved_target=str(exe),
+        result.update(launched_variant=variant, resolved_target=str(exe),
                       game_pid=pid, megulit_game_id=info["id"])
-        return True, "已由 MeguLit 启动日文版，正在连接阅读层", result
+        return True, "已由 MeguLit 启动，正在连接阅读层", result
     except Exception as exc:
-        return False, f"日文学习启动失败：{exc}", None
+        return False, f"MeguLit 启动失败：{exc}", None
     finally:
         if not tracking:
             if handle:
@@ -872,6 +910,19 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 pass
             return self._send_json({"ok": True, "games": games})
 
+        if path == "/api/scan_megulit":
+            query = urllib.parse.parse_qs(parsed.query)
+            try:
+                rescan = query.get("rescan", ["false"])[0]
+                if rescan not in ("true", "false"):
+                    raise ValueError("rescan 需要 true 或 false")
+                result = catalog.discover(load_games(), reader_exe(), scan_new_games,
+                                          query.get("source", ["auto"])[0],
+                                          query.get("dir", [None])[0], rescan == "true")
+                return self._send_json(dict(ok=True, **result))
+            except (OSError, ValueError) as exc:
+                return self._send_json(dict(ok=False, message=str(exc)), 400)
+
         if path == "/api/scan_new":
             qs = urllib.parse.parse_qs(parsed.query)
             custom_dir = (qs.get("dir") or [""])[0]
@@ -956,6 +1007,19 @@ class LauncherHandler(BaseHTTPRequestHandler):
             except (OSError, ValueError) as exc:
                 return self._send_json({"ok":False, "message":str(exc)},400)
 
+        if path == "/api/import_games":
+            if not isinstance(body, dict) or set(body) - {"source", "dir", "rescan", "keys", "all"}:
+                raise ValueError("无效批量导入请求")
+            result = catalog.discover(load_games(), reader_exe(), scan_new_games,
+                                      body.get("source", "auto"), body.get("dir"), body.get("rescan", False))
+            with DATA_LOCK:
+                games = load_games()
+                report = catalog.import_selected(games, result.pop("candidates"), body.get("keys"),
+                                                 body.get("all", False), ACTIVE)
+                if report["added"] or report["bound"]:
+                    save_games(games)
+            return self._send_json(dict(ok=True, **result, **report))
+
         if path == "/api/heartbeat":
             return self._send_json({"ok": True})
 
@@ -1007,15 +1071,18 @@ class LauncherHandler(BaseHTTPRequestHandler):
 
         if path == "/api/launch":
             min_win = body.get("minimize_launcher", True)
+            auto = body.get("auto_backup", body.get("with_megulit") is True)
+            if type(auto) is not bool or type(min_win) is not bool:
+                raise ValueError("auto_backup 和 minimize_launcher 需要布尔值")
             ok, msg, game = launch_game_by_id(
                 body.get("id", ""), minimize_launcher=bool(min_win),
-                auto=bool(body.get("auto_backup")), variant=body.get("variant", "default"),
+                auto=auto, variant=body.get("variant", "default"),
                 with_megulit=body.get("with_megulit", False))
             if ok and game:
                 preset = body.get("scaling", "quality" if body.get("with_megulit") else None)
                 if isinstance(preset, str):
                     scale_game = game
-                    if game.get("launched_variant") == "ja" or uses_locale_emulator(game):
+                    if game.get("game_pid") or game.get("launched_variant") == "ja" or uses_locale_emulator(game):
                         scale_game = dict(game, workdir=os.path.dirname(game["resolved_target"]))
                     msg += scaling.start(scale_game, preset)
             return self._send_json({"ok": ok, "message": msg, "game": game})
@@ -1044,8 +1111,8 @@ class LauncherHandler(BaseHTTPRequestHandler):
             allowed = ("title", "subtitle", "studio", "series", "platform", "cover", "hero",
                        "launch_type", "launch_target", "launch_args", "workdir", "save_dir",
                        "status", "favorite", "notes", "routes", "native_bilingual",
-                       "use_locale_emulator","psp_resolution","psp_id","steam_exe")
-            if gid in ACTIVE and any(k in body for k in ("save_dir", "workdir", "launch_target") if k in body and body[k] != games[idx].get(k)):
+                       "use_locale_emulator","psp_resolution","psp_id","steam_exe","megulit_game_id")
+            if gid in ACTIVE and any(k in body for k in ("save_dir", "workdir", "launch_target", "megulit_game_id", "launch_type") if k in body and body[k] != games[idx].get(k)):
                 raise ValueError("请在游戏退出后修改启动和存档路径")
             if "cover" in body and "hero" not in body and games[idx].get("hero") in ("", None, games[idx].get("cover")):
                 body["hero"] = body["cover"]
@@ -1098,7 +1165,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 "last_played": "",
                 "notes": (body.get("notes") or "").strip(),
             }
-            for key in ("steam_exe","psp_resolution","psp_id"):
+            for key in ("steam_exe","psp_resolution","psp_id","megulit_game_id"):
                 if key in body:
                     new_game[key] = body[key]
             games.insert(0, new_game)

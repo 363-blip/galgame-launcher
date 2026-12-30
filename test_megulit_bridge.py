@@ -116,7 +116,12 @@ class DesktopProtocolTests(unittest.TestCase):
             };
         """)
         (services / "import-source.cjs").write_text("exports.targetOf=()=>null;")
-        (services / "store.cjs").write_text("exports.openStore=()=>({close(){}});")
+        (services / "store.cjs").write_text("""
+            exports.openStore=()=>({close(){},prepare(){return {get:id=>global.row?.id===id?global.row:null}}});
+        """)
+        (services / "launch-options.cjs").write_text("""
+            exports.get=()=>({saved:{mode:'learn',languages:['en','zh']}});
+        """)
         (services / "library.cjs").write_text("exports.matchGame=()=>global.row;")
         (services / "bridge.cjs").write_text("""
             exports.dispatch = async (req,runtime) => {
@@ -127,6 +132,12 @@ class DesktopProtocolTests(unittest.TestCase):
                     return {id};
                 }
                 if (req.action==='game_locale_mode' && req.japanese) return {};
+                if (req.action==='launch_prepare' && req.languages.join()==='en,zh')
+                    return {mode:'learn',custom:true};
+                if (req.custom) {
+                    runtime.playing={id,pid:72,executable:global.row.executable};
+                    return {pid:21,action:'launched'};
+                }
                 if (req.action==='launch_prepare' && req.languages.join()==='ja,zh')
                     return {mode:'learn'};
                 if (req.action==='launch' && runtime.readerReady && req.mode==='learn')
@@ -171,9 +182,19 @@ class DesktopProtocolTests(unittest.TestCase):
         self.assertTrue(self.desktop.status()["ready"])
         self.start(self.exe)
         actions = (self.root / "calls").read_text().splitlines()
-        self.assertEqual(actions, ["save_game"] + ["game_locale_mode", "launch_prepare", "launch"]*2)
+        self.assertEqual(actions, ["save_game", "game_locale_mode"] + ["launch_prepare", "launch"]*2)
         with self.assertRaisesRegex(RuntimeError, "INVALID_REQUEST"):
             self.desktop.request("save_game")
+
+    def test_existing_binding_uses_saved_choice_and_final_pid(self):
+        self.start(self.exe)
+        req = dict(exe=str(self.exe), generic=True, title="another", until=int((time.time()+5)*1000))
+        with self.assertRaisesRegex(RuntimeError, "LIBRARY_CONFLICT"):
+            self.desktop.request("launch", gameId="gone", **req)
+        result = self.desktop.request("launch", gameId="test", **req)
+        self.assertEqual(result, dict(id="test", pid=72, image=str(self.exe)))
+        self.assertEqual((self.root / "calls").read_text().splitlines(),
+                         ["save_game","game_locale_mode","launch_prepare","launch","launch_prepare","launch"])
 
     def test_other_edition_never_repointed(self):
         self.start(self.exe)

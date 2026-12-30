@@ -20,25 +20,32 @@ async function register(root, req, call) {
   function find() {
     const db = openStore(root);
     try {
-      const row = library.matchGame(db,{title,exe},{manual:true});
+      const row = req.gameId
+        ? db.prepare('SELECT * FROM games WHERE id=? AND removed_at IS NULL AND hidden_at IS NULL').get(req.gameId)
+        : library.matchGame(db,{title,exe},{manual:true});
+      if (req.gameId && !row) throw Error('LIBRARY_CONFLICT');
       if (!row) return null;
       // Manual import can merge by title/signature. Never repoint another edition.
       const original = JSON.parse(row.original || '{}');
       const redirect = sources.targetOf(db,row);
-      if (!same(row.executable,exe) || original.library?.launchScript || original.library?.launchVia ||
-          (redirect && redirect !== row.id) || (req.action==='launch' && original.library?.source === 'steam'))
+      if (!same(row.executable,exe) || row.removed_at != null || row.hidden_at != null ||
+          (redirect && redirect !== row.id) || (!req.generic && (original.library?.launchScript ||
+           original.library?.launchVia || (req.action==='launch' && original.library?.source === 'steam'))))
         throw Error('LIBRARY_CONFLICT');
-      return row.removed_at == null ? row : null;
+      return row;
     } finally { db.close(); }
   }
   let row = find();
-  if (!row) {
+  const fresh = !row;
+  if (fresh) {
+    if (req.steamId && require(path.join(root,'core/steam-owned.cjs')).launchAppid(exe) !== req.steamId)
+      throw Error('STEAM_MISMATCH');
     const saved = await call('save_game',{title,executable:exe,titleAuto:false});
     row = find();
     if (!row || row.id !== saved.id) throw Error('LIBRARY_CONFLICT');
   }
   const id = row.id;
-  if (req.action==='launch' && JSON.parse(row.original).library?.localeMode !== 'japanese')
+  if (fresh && !req.generic && req.action==='launch')
     await call('game_locale_mode',{id,japanese:true});
   return id;
 }
@@ -61,7 +68,7 @@ function state(runtime) {
 async function launch(root,runtime,req,call,alive) {
   if (runtime.launchBusy || runtime.readerStatus().game) throw Error('LAUNCH_BUSY');
   // A study launch may only use the verified image, never an alternate loader.
-  const plan = req.action==='launch' && require(path.join(root,'core/drm-wrap.cjs')).plan(req.exe);
+  const plan = !req.generic && req.action==='launch' && require(path.join(root,'core/drm-wrap.cjs')).plan(req.exe);
   if (plan && (plan.launchVia || (plan.executable && !same(plan.executable, req.exe))))
     throw Error('LIBRARY_CONFLICT');
   const id = await register(root,req,call);
@@ -71,7 +78,16 @@ async function launch(root,runtime,req,call,alive) {
   }
   runtime.launcherSS = req.ss ? {id,...req.ss} : null;
   // An explicit language pair avoids the automatic language file switch on launch.
-  const choice = await call('launch_prepare',{id,mode:'learn',languages:['ja','zh']});
+  let selection = {mode:'learn',languages:['ja','zh']};
+  if (req.generic) {
+    const {openStore} = require(path.join(root,'services/store.cjs'));
+    const db = openStore(root);
+    try {
+      const {saved} = require(path.join(root,'services/launch-options.cjs')).get(db,root,id);
+      if (saved?.mode === 'learn') selection = saved;
+    } finally { db.close(); }
+  }
+  const choice = await call('launch_prepare',{id,...selection});
   if (choice.mode !== 'learn' || runtime.libraryOnly()) throw Error('LEARNING_DISABLED');
   for (let n=0; n<150 && !runtime.readerReady; n++) {
     if (!alive()) throw Error('CANCELLED');
@@ -99,8 +115,27 @@ async function launch(root,runtime,req,call,alive) {
     } finally { db.close(); }
   }
   const result = await call('launch',{id,...choice});
-  if (result.action !== 'launched' || !Number.isSafeInteger(result.pid))
+  if (result.action !== 'launched') throw Error('GAME_NOT_STARTED');
+  // MeguLit resolves Steam, scripts and handoffs. Never follow a window by title.
+  if (req.generic) {
+    for (let n=0; n<80; n++) {
+      const game = runtime.playing;
+      if (game?.id === id && Number.isSafeInteger(game.pid) && game.pid > 0 &&
+          game.executable && path.isAbsolute(game.executable) && /\.exe$/i.test(game.executable))
+        return {id,pid:game.pid,image:game.executable};
+      if (runtime.reader?.gameId === id && Number.isSafeInteger(runtime.reader.gamePid) &&
+          runtime.reader.gamePid > 0 && runtime.reader.gamePid === result.pid)
+        return {id,pid:result.pid,image:req.exe};
+      if (!alive()) break;
+      await sleep(125);
+    }
+    // Some service versions return a PID without a runtime.playing record.
+    // Python still requires the exact registered image before opening the handle.
+    if (!runtime.playing && Number.isSafeInteger(result.pid) && result.pid > 0)
+      return {id,pid:result.pid,image:req.exe};
     throw Error('GAME_NOT_STARTED');
+  }
+  if (!Number.isSafeInteger(result.pid)) throw Error('GAME_NOT_STARTED');
   if (runtime.launcherSS) ss.warm(runtime,result.pid);
   return {id,pid:result.pid};
 }

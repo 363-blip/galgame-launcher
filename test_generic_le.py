@@ -201,6 +201,27 @@ class GenericLaunchTests(unittest.TestCase):
         self.assertFalse(server.ACTIVE or server.COOLDOWN)
         self.assertEqual(server.load_games()[0]["play_count"], 0)
 
+    def test_v4_http_scan_import_and_binding(self):
+        with patch.object(server, "MEGULIT", self.folder / "missing.exe"), \
+                patch.object(server.platforms, "steam_libraries", return_value=[]), \
+                patch.object(server, "GALGAME_ROOT", str(self.folder)), \
+                patch.object(server.launcher_tools, "CONFIG", self.folder / "tools.json"):
+            found = self.request("scan_megulit?source=auto")
+            self.assertEqual(found["source"], "native")
+            key = found["candidates"][0]["key"]
+            result = self.request("import_games", dict(source="native", keys=[key]))
+            gid, = result["added"]
+            self.request("update_game", dict(id=gid, megulit_game_id="game-test"))
+            self.assertEqual(self.request("games")["games"][0]["megulit_game_id"], "game-test")
+            self.request("update_game", dict(id=gid, megulit_game_id=None))
+            self.assertIsNone(self.request("games")["games"][0]["megulit_game_id"])
+            self.request("import_games", dict(all=True, keys=[key]), 400)
+            self.request("scan_megulit?source=megulit", status=400)
+            self.request("tools/config", {"tools":{"locale_emulator":str(self.le)}})
+            self.assertEqual(self.request("tools/config")["tools"]["locale_emulator"]["path"], str(self.le))
+            self.request("tools/config", {"tools":{"locale_emulator":None}})
+            self.assertEqual(self.request("tools/config")["tools"]["locale_emulator"]["source"], "auto")
+
     def test_steam_and_ppsspp_ignore_le(self):
         self.le.unlink()
         steam = self.add(launch_type="steam", launch_target="123", use_locale_emulator=True)

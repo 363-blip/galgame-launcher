@@ -66,6 +66,17 @@ class PortableTests(unittest.TestCase):
         self.assertIn("InternalResolution = 3", profile.read_text("utf-8-sig"))
         self.assertEqual(before, ini.read_bytes())
 
+    def test_stock_magpie_fallback(self):
+        cfg = self.base / "config/config.json"
+        cfg.parent.mkdir()
+        cfg.write_text(json.dumps(dict(profiles=[{}], scalingModes=[dict(name="Lanczos", effects=[])])))
+        with patch.object(server.scaling, "log"):
+            self.assertTrue(server.scaling.configure(self.base / "game.exe", "game", "quality", tool=self.base))
+        data = json.loads(cfg.read_text("utf8"))
+        self.assertEqual(data["profiles"][-1]["scalingMode"], 0)
+        server.scaling.cleanup(self.base)
+        self.assertEqual(json.loads(cfg.read_text("utf8"))["profiles"], [{}])
+
     def test_multiple_siblings_and_iso(self):
         for name in ("series/a/game.exe", "series/b/game.exe", "psp/game.iso"):
             path = self.root / name

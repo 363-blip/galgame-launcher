@@ -5,10 +5,12 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import sqlite3
 import subprocess
 import threading
 import time
 
+import catalog
 import scaling
 import original_jp
 
@@ -19,6 +21,8 @@ ERRORS = {
     "READER_TIMEOUT": "阅读层未就绪，已取消启动",
     "LAUNCH_BUSY": "已有游戏绑定 MeguLit",
     "LIBRARY_CONFLICT": "库中存在其他版本的启动映射，已阻止串版",
+    "STEAM_MISMATCH": "未识别到对应的 Steam 安装，请在 MeguLit 中添加并绑定此游戏",
+    "GAME_NOT_STARTED": "MeguLit 未确认游戏启动",
     "GAME_PROCESS_EXITED": "原版程序提前退出，请检查正版授权或运行库",
 }
 
@@ -88,13 +92,40 @@ def reading_profile(exe):
     return {}
 
 
+def library_target(tool, game, fallback):
+    """Resolve an explicit binding before considering any launcher-side program."""
+    mid = game.get("megulit_game_id")
+    try:
+        rows = catalog.read_megulit(tool)
+    except FileNotFoundError:
+        rows = []
+    except sqlite3.Error as exc:
+        raise ValueError("MeguLit 游戏库读取失败，请检查版本或稍后重试") from exc
+    if mid:
+        hits = [g for g in rows if g["megulit_game_id"] == mid]
+        if not hits:
+            raise ValueError("MeguLit 绑定已失效，请重新选择条目")
+    else:
+        hits = catalog.matches(rows, game)
+    if len(hits) > 1:
+        raise ValueError("发现多个 MeguLit 条目，请指定 megulit_game_id")
+    if hits:
+        return Path(hits[0]["executable"]), hits[0]["megulit_game_id"]
+    exe = fallback()
+    if not exe or not Path(exe).is_absolute() or not Path(exe).is_file() or Path(exe).suffix.lower() != ".exe":
+        raise ValueError("请设置游戏程序或绑定 MeguLit 条目")
+    return Path(exe), None
+
+
 class Desktop:
     def __init__(self):
-        self.proc = self.link = None
+        self.proc = self.link = self.tool = None
 
     def open(self, tool, *, library_only=False):
         """Return True for a new process. A shortcut may reuse a standalone library."""
         if self.proc and self.proc.poll() is None:
+            if self.tool and tool != self.tool:
+                raise RuntimeError("MeguLit 路径已更改，请先退出原实例")
             if self.link or library_only:
                 return False
             raise RuntimeError("联动已断开，请退出 MeguLit 后重试")
@@ -128,6 +159,7 @@ class Desktop:
                 except FileExistsError:
                     pass
                 self.proc = subprocess.Popen([str(tool)], cwd=root, env=env)
+                self.tool = tool
                 self.link = accept(listener, self.proc, token)
             finally:
                 if created and flag.is_file() and flag.read_bytes() == mark:
@@ -152,17 +184,22 @@ class Desktop:
                 raise RuntimeError(ERRORS.get(code, "MeguLit 启动失败") + f" ({code})")
             return result
 
-    def launch(self, tool, exe, title):
+    def launch(self, tool, exe, title, *, generic=False, game_id=None, steam_id=None):
         with LOCK:
             self.open(tool)
+            options = (dict(generic=True, gameId=game_id, steamId=steam_id)
+                       if generic else reading_profile(exe))
             result = self.request("launch", timeout=110, exe=str(exe), title=title,
-                                  until=int((time.time()+55)*1000), **reading_profile(exe))
+                                  until=int((time.time()+55)*1000), **options)
             pid = result.get("pid")
-            if type(pid) is not int or pid < 1 or scaling.path_for(pid) != exe:
-                raise RuntimeError("MeguLit 未返回目标原版游戏进程")
+            image = Path(result.get("image") or exe)
+            if (type(pid) is not int or pid < 1 or scaling.path_for(pid) != image
+                    or (not generic and image != exe) or not result.get("id")
+                    or (game_id and result["id"] != game_id)):
+                raise RuntimeError("MeguLit 未返回可验证的目标游戏进程")
             home = home_window(self.proc.pid)
             if home:
-                scaling.u.ShowWindowAsync(home, 7)  # SW_SHOWMINNOACTIVE, keep reader visible
+                scaling.u.ShowWindowAsync(home, 7)
             return result
 
     def attach(self, tool, exe, title, pid):

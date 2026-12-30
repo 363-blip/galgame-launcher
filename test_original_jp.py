@@ -215,7 +215,7 @@ class LaunchTests(unittest.TestCase):
 
     def test_linked_rejections(self):
         body = dict(id=self.gid, variant="ja", with_megulit=True)
-        for change in (dict(variant="default"), dict(with_megulit="false"), dict(id="bad")):
+        for change in (dict(variant="invalid"), dict(with_megulit="false"), dict(id="bad")):
             self.assertFalse(self.post({**body, **change})["ok"])
         self.tool.unlink()
         self.assertFalse(self.post(body)["ok"])

@@ -131,10 +131,26 @@ def configure(path, cls, preset, *, reading=False, tool=None):
     cfg=tool/"config/config.json"
     data=settings(json.loads(cfg.read_text("utf-8-sig")))
     modes=data["scalingModes"]
-    index=next(i for i,m in enumerate(modes) if m["name"]==PRESETS[preset])
-    for effect in modes[index]["effects"]:
-        if not (tool/"effects"/(effect["name"]+".hlsl")).is_file():
-            raise FileNotFoundError(effect["name"])
+    def usable(mode):
+        return all((tool / "effects" / (effect["name"] + ".hlsl")).is_file()
+                   for effect in mode["effects"])
+
+    # A fresh Magpie installation need not contain the optional custom presets.
+    quality = PRESETS["quality"]
+    if preset == "quality" and not any(m["name"] == quality for m in modes):
+        mode = dict(name=quality, effects=[
+            dict(name=r"CuNNy2\CuNNy-4x24-NVL"),
+            dict(name="Lanczos", scalingType=1, scale={"x": 1.0, "y": 1.0}),
+            dict(name=r"Sharpen\AdaptiveSharpen", parameters={"curveHeight": 0.25})])
+        if usable(mode):
+            modes.append(mode)
+    choices = [PRESETS[preset], PRESETS["simple"]]
+    index = next((i for name in choices for i, mode in enumerate(modes)
+                  if mode["name"] == name and usable(mode)), None)
+    if index is None:
+        raise ValueError("Magpie 缺少可用的缩放模式或着色器")
+    if modes[index]["name"] != choices[0]:
+        log("缺少目标超分模式，已回退 Lanczos")
     profiles=data["profiles"]
     profiles[:]=[p for p in profiles if not p.get("name","").startswith(PREFIX+"临时 / ")]
     if any(p.get("pathRule","").casefold()==str(path).casefold() and p.get("classNameRule")==cls for p in profiles):
@@ -267,11 +283,11 @@ def measure(h, pid, path, root, allow_fullscreen):
 def watch(root, preset, target=None, game_pid=None):
     def find(full=False):
         return candidate(root, full, target=target, game_pid=game_pid)
-    tool=tool_dir()
     owned=None
     generated=False
     game_handle=None
     try:
+        tool = tool_dir()
         u.SetThreadDpiAwarenessContext(-4)
         if magpie_open():
             log("发现手动打开的 Magpie，未接管，请用快捷键缩放")
