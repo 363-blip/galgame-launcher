@@ -1,0 +1,162 @@
+"""Local, single-owner integration with MeguLit's bundled desktop service."""
+import ctypes
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import threading
+import time
+
+import scaling
+
+BRIDGE = Path(__file__).with_name("megulit_bridge.cjs").resolve()
+LOCK = threading.RLock()
+ERRORS = {
+    "LEARNING_DISABLED": "请先在 MeguLit 中启用学习模式",
+    "READER_TIMEOUT": "阅读层未就绪，已取消启动",
+    "LAUNCH_BUSY": "已有游戏绑定 MeguLit",
+    "LIBRARY_CONFLICT": "库中存在其他版本的启动映射，已阻止串版",
+    "GAME_PROCESS_EXITED": "原版程序提前退出，请检查正版授权或运行库",
+}
+
+
+def receive(link):
+    buf = bytearray()
+    while len(buf) < 4096:
+        b = link.recv(1)
+        if not b:
+            raise ConnectionError("MeguLit 服务已断开")
+        if b == b"\n":
+            result = json.loads(buf)
+            if not isinstance(result, dict):
+                raise ValueError("MeguLit 返回格式错误")
+            return result
+        buf.extend(b)
+    raise ValueError("MeguLit 响应过长")
+
+
+def accept(listener, proc, token):
+    deadline = time.monotonic() + 35
+    listener.settimeout(.5)
+    while time.monotonic() < deadline and proc.poll() is None:
+        try:
+            link, _ = listener.accept()
+        except TimeoutError:
+            continue
+        try:
+            link.settimeout(2)
+            hello = receive(link)
+            if hello == dict(token=token, parent=proc.pid, version=1):
+                link.sendall((json.dumps({"confirm": token}) + "\n").encode())
+                return link
+        except (OSError, ValueError):
+            pass
+        link.close()
+    raise RuntimeError("MeguLit 桌面服务未连接，请检查版本及普通权限启动设置")
+
+
+def home_window(pid):
+    for hwnd, _ in scaling.windows(pid):
+        title = ctypes.create_unicode_buffer(128)
+        scaling.u.GetWindowTextW(hwnd, title, len(title))
+        if title.value == "MeguLit":
+            return hwnd
+
+
+def close_home(pid):
+    hwnd = home_window(pid)
+    if hwnd:
+        scaling.u.PostMessageW(hwnd, 0x10, 0, 0)
+
+
+class Desktop:
+    def __init__(self):
+        self.proc = self.link = None
+
+    def open(self, tool):
+        if self.proc and self.proc.poll() is None:
+            if self.link:
+                return
+            raise RuntimeError("联动已断开，请退出 MeguLit 后重试")
+        if self.link:
+            self.link.close()
+            self.link = None
+        if any(scaling.path_for(p) == tool for p in {p for _, p in scaling.windows()}):
+            raise RuntimeError("检测到独立运行的 MeguLit，请先退出该实例，再从此处启动")
+        root = tool.parent
+        if not all(p.is_file() for p in (tool, BRIDGE, root/"services/server.cjs",
+                                         root/"services/runtime.cjs", root/"runtime/node.exe")):
+            raise FileNotFoundError("MeguLit 桌面组件不完整")
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            token = secrets.token_hex(32)
+            env = dict(os.environ, NODE_OPTIONS=f'--require="{BRIDGE.as_posix()}"',
+                       GALGAME_SESSION=json.dumps(dict(port=listener.getsockname()[1], token=token)))
+            # Native relaunch as administrator loses the channel and is unnecessary.
+            # Use the application's regular-user option only during managed startup.
+            flag = root / "data/elevation-off.json"
+            mark = json.dumps({"launcher": secrets.token_hex(12)}).encode()
+            created = False
+            try:
+                try:
+                    with flag.open("xb") as stream:
+                        stream.write(mark)
+                        created = True
+                except FileExistsError:
+                    pass
+                self.proc = subprocess.Popen([str(tool)], cwd=root, env=env)
+                self.link = accept(listener, self.proc, token)
+            finally:
+                if created and flag.is_file() and flag.read_bytes() == mark:
+                    flag.unlink()
+
+    def request(self, action, timeout=3, **kwargs):
+        with LOCK:
+            if not self.link or self.proc.poll() is not None:
+                raise RuntimeError("MeguLit 未连接")
+            self.link.settimeout(timeout)
+            payload = dict(action=action, **kwargs)
+            try:
+                self.link.sendall((json.dumps(payload) + "\n").encode())
+                result = receive(self.link)
+            except (ValueError, OSError):
+                self.link.close()
+                self.link = None
+                raise
+            if "error" in result:
+                code = result["error"]
+                raise RuntimeError(ERRORS.get(code, "MeguLit 启动失败") + f" ({code})")
+            return result
+
+    def launch(self, tool, exe, title):
+        with LOCK:
+            self.open(tool)
+            result = self.request("launch", timeout=110, exe=str(exe), title=title,
+                                  until=int((time.time()+55)*1000))
+            pid = result.get("pid")
+            if type(pid) is not int or pid < 1 or scaling.path_for(pid) != exe:
+                raise RuntimeError("MeguLit 未返回目标原版游戏进程")
+            home = home_window(self.proc.pid)
+            if home:
+                scaling.u.ShowWindowAsync(home, 7)  # SW_SHOWMINNOACTIVE, keep reader visible
+            return result
+
+    def close(self):
+        with LOCK:
+            if not self.proc or self.proc.poll() is not None:
+                return
+            if self.link:
+                if self.status().get("pid"):
+                    return
+                self.link.close()
+                self.link = None
+            close_home(self.proc.pid)
+
+    def status(self):
+        return self.request("status")
+
+
+desktop = Desktop()

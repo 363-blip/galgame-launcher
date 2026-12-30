@@ -123,7 +123,7 @@ def save(file, config):
     os.replace(tmp,file)
 
 
-def configure(path, cls, preset):
+def configure(path, cls, preset, *, reading=False):
     cfg=TOOL/"config/config.json"
     data=settings(json.loads(cfg.read_text("utf-8-sig")))
     modes=data["scalingModes"]
@@ -141,6 +141,9 @@ def configure(path, cls, preset):
         autoScale=1,scalingMode=index,captureMethod=0,multiMonitorUsage=0,
         frameRateLimiterEnabled=True,maxFrameRate=60.0,croppingEnabled=False,
         graphicsCardId=dict(idx=-1,vendorId=0,deviceId=0)))
+    if reading:
+        # Windowed scaling + DWM composition keeps independent reader surfaces usable.
+        profiles[-1].update(autoScale=2, disableDirectFlip=True)
     save(cfg,data)
     return True
 
@@ -173,14 +176,30 @@ def _send_alt_enter():
     u.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
 
 
-def candidate(root, allow_fullscreen=False):
-    h=u.GetForegroundWindow()
+def candidate(root, allow_fullscreen=False, *, target=None, game_pid=None):
+    # Prefer the largest eligible client. Never match the launcher, LE or an
+    # unrelated copy by basename; an authenticated PID also pins the exact image.
+    fg = u.GetForegroundWindow()
+    hits = []
+    for h, pid in windows(game_pid):
+        if not u.IsWindowVisible(h) or u.IsIconic(h):
+            continue
+        if not target and not game_pid and h != fg:
+            continue
+        path = path_for(pid)
+        if target and path != target:
+            continue
+        hit = measure(h, pid, path, root, allow_fullscreen)
+        if hit:
+            hits.append(hit)
+    return max(hits, key=lambda hit: (hit[4]*hit[5], hit[0] == fg), default=None)
+
+
+def measure(h, pid, path, root, allow_fullscreen):
     if not h or u.IsIconic(h):
         return
     if not allow_fullscreen and u.IsZoomed(h):
         return
-    pid=pid_for(h)
-    path=path_for(pid)
     if not path or not _under_root(path, root) or path.name.lower() in EXCLUDE:
         return
     cls=c.create_unicode_buffer(256)
@@ -200,7 +219,9 @@ def candidate(root, allow_fullscreen=False):
     return h,pid,path,cls.value,box.right,box.bottom
 
 
-def watch(root, preset):
+def watch(root, preset, target=None, game_pid=None):
+    def find(full=False):
+        return candidate(root, full, target=target, game_pid=game_pid)
     owned=None
     generated=False
     game_handle=None
@@ -214,13 +235,17 @@ def watch(root, preset):
         tried_windowed=False
         for _ in range(150):
             time.sleep(.4)
-            hit=candidate(root)
+            if game_pid and path_for(game_pid) != target:
+                log("目标进程已退出，停止等待超分")
+                return
+            hit=find()
             if not hit and not tried_windowed:
-                fs_hit=candidate(root, allow_fullscreen=True)
-                if fs_hit:
+                fs_hit=find(True)
+                if fs_hit and fs_hit[0] == u.GetForegroundWindow() and pid_for(fs_hit[0]) == fs_hit[1]:
                     tried_windowed=True
                     log(f"检测到全屏/最大化老游戏 {fs_hit[2].name}，尝试发送 Alt+Enter 切换窗口化以便超分")
-                    _send_alt_enter()
+                    if u.GetForegroundWindow() == fs_hit[0]:
+                        _send_alt_enter()
                     time.sleep(1.0)
                     continue
             count=count+1 if hit and hit==last else 0
@@ -228,13 +253,14 @@ def watch(root, preset):
             if count>=3:
                 break
         else:
-            log("60 秒内没有符合条件的前台游戏窗口")
+            log("60 秒内没有符合条件的游戏窗口")
             return
         h,pid,path,cls,width,height=hit
         game_handle=k.OpenProcess(0x100000,False,pid)
-        if not game_handle or magpie_open() or candidate(root)!=hit:
+        if not game_handle or magpie_open() or find()!=hit:
             return
-        generated=configure(path,cls,preset)
+        generated=configure(path,cls,preset,reading=bool(game_pid))
+        log(f"已锁定 PID={pid} HWND={h} 阅读协同={bool(game_pid)}")
         owned=subprocess.Popen([str(TOOL/"Magpie.exe"),"-t"],cwd=str(TOOL))
         log(f"已启动 Magpie {path.name} {cls} {width}x{height} {preset}")
         while k.WaitForSingleObject(game_handle,1500)==258:
@@ -265,5 +291,8 @@ def start(game,preset):
     if not LOCK.acquire(False):
         return " · 超分正在服务其他游戏"
     BUSY.set()
-    threading.Thread(target=watch,args=(root.resolve(),preset),daemon=False).start()
+    pid = game.get("game_pid")
+    target = game.get("resolved_target") if game.get("launched_variant")=="ja" or pid else None
+    threading.Thread(target=watch,args=(root.resolve(),preset,Path(target) if target else None,pid),
+                     daemon=False).start()
     return " · 等待窗口化游戏"

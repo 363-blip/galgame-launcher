@@ -1,5 +1,6 @@
 import snapshots
 import scaling
+import megulit
 import original_jp
 import sprb_bilingual
 # Study is optional. A damaged helper must never prevent a game launch.
@@ -143,10 +144,17 @@ def wait_for_le_game(exe, existing_pids=()):
     return False
 
 
-def track_session(proc, gid, auto, le_target=None, *, japanese_copy=False, existing_pids=()):
+def track_session(proc, gid, auto, le_target=None, *, japanese_copy=False, existing_pids=(),
+                  game_handle=None):
     start = time.monotonic()
     try:
-        if le_target:
+        if game_handle:
+            try:
+                if scaling.k.WaitForSingleObject(game_handle, 0xffffffff) != 0:
+                    return
+            finally:
+                scaling.k.CloseHandle(game_handle)
+        elif le_target:
             if not wait_for_le_game(le_target, existing_pids):
                 return
         else:
@@ -163,7 +171,7 @@ def track_session(proc, gid, auto, le_target=None, *, japanese_copy=False, exist
                 source = game
                 if japanese_copy:
                     source = dict(game, id=gid + "_ja", workdir=str(le_target.parent),
-                                  save_dir=str(le_target.parent / "save"))
+                                  save_dir=str(original_jp.save_dir(gid, le_target)))
                 snapshots.snapshot(source, True)
                 result = "已自动备份"
             except Exception as exc:
@@ -483,10 +491,68 @@ def launch_game_by_id(game_id, minimize_launcher=True, auto=False, variant="defa
             return False, "with_megulit 须为布尔值，且只能在日文版启用", None
         if game_id in ACTIVE or time.monotonic() < COOLDOWN.get(game_id, 0):
             return False, "游戏已运行或正在启动", None
-        return _launch(game_id, minimize_launcher, auto, variant, with_megulit)
+        if not with_megulit:
+            return _launch(game_id, minimize_launcher, auto, variant)
+        game = next((g for g in load_games() if g["id"] == game_id), None)
+        if not game or native_bilingual(game) is not False:
+            return False, "未配置外部学习入口", None
+        if not MEGULIT.is_file():
+            return False, "未找到 MeguLit.exe", None
+        if not STUDY_LOCK.acquire(False):
+            return False, "MeguLit 正在启动游戏", None
+        ACTIVE.add(game_id)
+    # Never hold the library lock across a cold desktop launch.
+    tracking = False
+    handle = None
+    try:
+        exe = original_jp.check(game, full=True)
+        if minimize_launcher:
+            minimize_launcher_window()
+        user32.AllowSetForegroundWindow(ASFW_ANY)
+        info = megulit.desktop.launch(MEGULIT, exe, game["title"])
+        pid = info["pid"]
+        handle = scaling.k.OpenProcess(0x100000, False, pid)
+        if not handle or scaling.path_for(pid) != exe:
+            raise RuntimeError("无法跟踪游戏进程")
+        threading.Thread(target=track_session, args=(None, game_id, auto, exe),
+                         kwargs=dict(japanese_copy=True, game_handle=handle), daemon=False).start()
+        tracking = True
+        for hwnd, owner, _ in _enum_visible_windows():
+            if owner == pid:
+                _force_foreground_hwnd(hwnd)
+                break
+        with DATA_LOCK:
+            games = load_games()
+            current = next(g for g in games if g["id"] == game_id)
+            record_start(current, games)
+            result = enrich_game(current)
+        result.update(launched_variant="ja", resolved_target=str(exe),
+                      game_pid=pid, megulit_game_id=info["id"])
+        return True, "已由 MeguLit 启动日文版，正在连接阅读层", result
+    except Exception as exc:
+        return False, f"日文学习启动失败：{exc}", None
+    finally:
+        if not tracking:
+            if handle:
+                scaling.k.CloseHandle(handle)
+            with DATA_LOCK:
+                ACTIVE.discard(game_id)
+        STUDY_LOCK.release()
 
 
-def _launch(game_id, minimize_launcher, auto, variant="default", with_megulit=False):
+STUDY_LOCK = threading.Lock()
+
+
+def record_start(game, games):
+    COOLDOWN[game["id"]] = time.monotonic() + 5
+    game["play_count"] = int(game.get("play_count", 0)) + 1
+    game["last_played"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if game.get("status") == "未玩":
+        game["status"] = "在玩"
+    save_games(games)
+
+
+def _launch(game_id, minimize_launcher, auto, variant="default"):
     games = load_games()
     idx = next((i for i, x in enumerate(games) if x["id"] == game_id), None)
     if idx is None:
@@ -513,12 +579,6 @@ def _launch(game_id, minimize_launcher, auto, variant="default", with_megulit=Fa
             jp = original_jp.check(g, full=True)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             return False, f"日文入口不可用：{exc}", None
-        if with_megulit:
-            if native_bilingual(g) is not False:
-                return False, "当前游戏未标记为需要外部学习工具", None
-            opened, tool_message = open_megulit()
-            if not opened:
-                return False, tool_message, None
 
     le_target = jp
     before = _enum_visible_windows()
@@ -531,8 +591,6 @@ def _launch(game_id, minimize_launcher, auto, variant="default", with_megulit=Fa
                 minimize_launcher_window()
             proc = spawn_foreground([str(original_jp.LE), "-run", str(jp)], cwd=str(jp.parent))
             msg = f"已向 Locale Emulator 提交《{g['title']}》日文启动请求"
-            if with_megulit:
-                msg += " · " + tool_message
         elif ltype == "steam":
             if minimize_launcher:
                 minimize_launcher_window()
@@ -578,7 +636,6 @@ def _launch(game_id, minimize_launcher, auto, variant="default", with_megulit=Fa
             if folder_auto:
                 msg += f"（{os.path.basename(exe)}）"
 
-        COOLDOWN[game_id] = time.monotonic() + 5
         if ltype != "steam":
             ACTIVE.add(game_id)
             backup = auto and (jp is not None or enrich_game(g)["can_backup"])
@@ -587,12 +644,7 @@ def _launch(game_id, minimize_launcher, auto, variant="default", with_megulit=Fa
                 options = dict(japanese_copy=jp is not None, existing_pids={p for _, p, _ in before})
             threading.Thread(target=track_session, args=(proc, game_id, backup, le_target),
                              kwargs=options, daemon=False).start()
-        g["play_count"] = int(g.get("play_count", 0)) + 1
-        g["last_played"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        if g.get("status") == "未玩":
-            g["status"] = "在玩"
-        games[idx] = g
-        save_games(games)
+        record_start(g, games)
         result = enrich_game(g)
         result["launched_variant"] = variant
         if le_target:
@@ -782,6 +834,12 @@ class LauncherHandler(BaseHTTPRequestHandler):
 
         if path == "/api/ping":
             return self._send_json({"ok": True, "app": "GalgameLauncher"})
+
+        if path == "/api/tools/megulit/status":
+            try:
+                return self._send_json(dict(ok=True, reader=megulit.desktop.status()))
+            except (RuntimeError, ValueError, OSError) as exc:
+                return self._send_json(dict(ok=False, message=str(exc)))
 
         if path == "/api/tools":
             return self._send_json({"ok": True, "megulit": {"available": MEGULIT.is_file()},
@@ -1160,7 +1218,15 @@ def start_server(port=DEFAULT_PORT, auto_exit=False):
                 time.sleep(3)
         threading.Thread(target=watchdog, daemon=True).start()
 
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+        if not ACTIVE:
+            try:
+                megulit.desktop.close()
+            except (RuntimeError, ValueError, OSError) as exc:
+                scaling.log(f"MeguLit 退出检查失败：{exc}")
 
 
 if __name__ == "__main__":

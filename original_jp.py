@@ -158,10 +158,14 @@ def check(game, *, full=False):
     return exe
 
 
+def save_dir(gid, exe):
+    return exe.parent / ("savedata" if gid == "summer_pockets_rb_jp" else "save")
+
+
 def status(game):
     try:
         exe = check(game)
-        return dict(ready=True, exe=exe.name, reason="", save_dir=str(exe.parent / "save"),
+        return dict(ready=True, exe=exe.name, reason="", save_dir=str(save_dir(game["id"], exe)),
                     study_preset=dict(mode="pairs", jp_key="J", zh_key="C",
                                       source="clipboard", clipboard_lang="ja"))
     except (ValueError, OSError) as exc:

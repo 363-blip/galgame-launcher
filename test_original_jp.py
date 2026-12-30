@@ -124,12 +124,15 @@ class LaunchTests(unittest.TestCase):
 
     def test_linked_launch(self):
         body = dict(id=self.gid, variant="ja", with_megulit=True)
-        self.assertTrue(self.post(body)["ok"])
-        self.assertEqual(self.spawn.call_args_list, [
-            call([str(self.tool)], cwd=str(self.tool.parent)),
-            call([str(jp.LE), "-run", str(self.exe)], cwd=str(self.exe.parent))])
-        self.assertFalse(self.post(body)["ok"])
-        self.assertEqual(self.spawn.call_count, 2)
+        with patch.object(server.megulit.desktop, "launch", return_value={"pid": 412, "id": "ml"}) as link, \
+             patch.object(server.scaling, "path_for", return_value=self.exe), \
+             patch.object(server.scaling, "k"):
+            result = self.post(body)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["game"]["game_pid"], 412)
+            link.assert_called_once_with(self.tool, self.exe, "SS")
+            self.assertFalse(self.post(body)["ok"])
+        self.spawn.assert_not_called()
 
     def test_linked_rejections(self):
         body = dict(id=self.gid, variant="ja", with_megulit=True)
@@ -140,9 +143,12 @@ class LaunchTests(unittest.TestCase):
         self.assertFalse(server.enrich_game(self.game)["megulit_available"])
         self.spawn.assert_not_called()
         self.tool.touch()
-        self.spawn.side_effect = OSError("mock")
-        self.assertFalse(self.post(body)["ok"])
-        self.spawn.assert_called_once_with([str(self.tool)], cwd=str(self.tool.parent))
+        with patch.object(server.megulit.desktop, "launch", side_effect=OSError("mock")):
+            self.assertFalse(self.post(body)["ok"])
+        self.spawn.assert_not_called()
+        self.assertNotIn(self.gid, server.ACTIVE)
+        self.assertNotIn(self.gid, server.COOLDOWN)
+        server.save_games.assert_not_called()
 
     def test_no_fallback(self):
         self.assertFalse(self.post(dict(id=self.gid, variant="other"))["ok"])
