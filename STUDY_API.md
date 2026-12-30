@@ -1,6 +1,148 @@
-# V3 学习后端对接
+# V4.0 后端接口与前端接入指南
 
-启动器同源相对路径，默认 http://127.0.0.1:19845 。POST 使用 UTF-8 JSON，Content-Type 为 application/json。传 Origin 时须与本地服务的 127.0.0.1 地址和实际端口一致。game_id 取自 GET /api/games 中的 id。学习配置不支持 PSP。下方对白仅作测试，实际导入应使用来源已核实的双语原文。
+默认同源地址为 `http://127.0.0.1:19845`，下文均使用相对路径。POST 使用 UTF-8 JSON 和 `Content-Type: application/json`。有 Origin 时必须严格匹配实际的 127.0.0.1 地址和端口。先检查 HTTP 状态和响应类型，再检查 JSON 的 `ok`。
+
+## 前端接入顺序
+
+| 界面动作 | 请求 | 成功后 |
+| --- | --- | --- |
+| 初始化 | `GET /api/games`、`GET /api/tools/config` | 空库显示引导，工具按四个键分别显示可用性 |
+| 设置工具 | `POST /api/pick_file`、`POST /api/tools/config` | 使用返回的完整工具状态刷新设置页 |
+| 同步或批量添加 | `GET /api/scan_megulit`、`POST /api/import_games` | 显示 added、bound、skipped，再读游戏列表 |
+| 编辑关联 | `POST /api/update_game` | 区分启动器 id 与 megulit_game_id，解除绑定传 null |
+| 启动与阅读 | `POST /api/launch`、`GET /api/tools/megulit/status` | 以 game_pid 核对阅读层。退出后重新获取 seconds、backup_status |
+| 存档、学习 | `POST /api/saves`、`POST /api/study`、`/api/study/config`、`POST /api/study/import` | 见下方逐项说明 |
+
+错误通常为 `{"ok":false,"message":"错误说明"}`。启动、工具快捷入口和阅读层未连接等业务失败也可能返回 HTTP 200。参数无效通常为 400，部分未知游戏为 404，403、415 可能是 HTML。不要自动重试启动或写入。冷启动与全盘扫描可能耗时超过一分钟，按钮应防止重复提交，不要用短超时判定游戏已退出。
+
+## 工具配置
+
+`GET /api/tools/config` 与 `POST /api/tools/config` 均返回 `{ok:true,tools}`。tools 固定有 `magpie`、`megulit`、`locale_emulator`、`ppsspp` 四个键。每项如下。
+
+```json
+{"configured":"../Tools/Magpie/Magpie.exe","path":"D:/Games/Tools/Magpie/Magpie.exe","available":true,"source":"configured"}
+```
+
+- `configured` 是保存的相对或绝对程序路径，自动模式为 null。`path` 是本次解析的绝对位置，不可用时也可能有候选路径。source 为 `configured` 或 `auto`。
+- POST 外层只接受 tools，内部提交要修改的非空子集。值为本地目录、正确名称的 EXE 或 null。相对路径以项目目录为基准。整批校验后原子替换 `launcher-tools.json`。不可识别的键、文件名错误或目标不存在返回 400。切换正在运行的 MeguLit 路径前请退出旧实例。
+- 自动探测的程序名为 `Magpie.exe`、`MeguLit.exe`、`LEProc.exe`、`PPSSPPWindows64.exe` 或 `PPSSPPWindows.exe`。文件存在不能保证版本、配套 DLL 和阅读权限可用。
+
+```json
+{"tools":{"megulit":"../Tools/MeguLit","ppsspp":"D:/Emulators/PPSSPP","magpie":null}}
+```
+
+`GET /api/tools` 是简版健康检查，返回 `{ok:true,magpie:{available},megulit:{available},locale_emulator:{available},ppsspp:{available}}`，其中 LE 额外检查两个 DLL。 `POST /api/tools/megulit` 只接受 `{}`，返回 `{ok,message}`，仅打开或复用桌面程序。联动直接调用 launch，无需先打开工具。
+
+## MeguLit 预览与批量导入
+
+### GET /api/scan_megulit
+
+| 查询参数 | 含义 |
+| --- | --- |
+| `source` | `auto` 默认优先 MeguLit，缺失、不可读或空库时回退目录及 Steam。 `megulit` 强制该来源，失败返回 400。 `native` 只扫目录及 Steam |
+| `dir` | 可选，URL 编码的现有绝对目录。仅影响原生目录扫描，默认项目父目录 |
+| `rescan` | 字符串 `true` 或 `false`，默认 false。true 额外调用 MeguLit 自带的离线扫描器，使用其已配置的文件夹及 Steam 范围。auto 模式扫盘失败时优先保留可读的现有库 |
+
+HTTP 200 示例中的路径和键仅用于展示，客户端必须原样使用真实返回的 key。
+
+```json
+{
+  "ok": true,
+  "source": "megulit",
+  "warning": "",
+  "candidates": [{
+    "key": "opaque-key",
+    "title": "Example",
+    "workdir": "D:/Games/Example",
+    "executable": "D:/Games/Example/game.exe",
+    "engine": "KiriKiri",
+    "platform": "PC 独立",
+    "launch_type": "exe",
+    "launch_target": "D:/Games/Example/game.exe",
+    "source": "megulit",
+    "megulit_game_id": "game-example",
+    "available": true,
+    "already_added": false,
+    "game_id": null,
+    "conflict": false
+  }]
+}
+```
+
+顶层 source 为最终使用的 `megulit` 或 `native`，warning 为空或降级原因。候选 source 为 `megulit`、`megulit_scan`、`directory`、`steam`。engine 未知时为空串。executable 仅 MeguLit 来源提供，原生目录候选还可能有 series、iso。Steam 的 launch_target 为数字字符串 AppID，PSP 为镜像路径。available 描述本地目标是否存在，模拟器或阅读环境还需另查。
+
+读取 MeguLit 的 `data/megulit.sqlite` 时使用只读连接，排除已移除和隐藏记录。离线扫描结果不会提交给 MeguLit。仅扫到但尚未登记的候选没有可绑定的 ID，megulit_game_id 为 null，可在 MeguLit 建库后再次同步。匹配依次考虑绑定、Steam AppID、程序和目录，不按标题合并。already_added 表示存在匹配，game_id 仅唯一匹配时有值。应禁选 conflict 或不可用项。已收录但未绑定的唯一匹配允许勾选补绑。
+
+### POST /api/import_games
+
+提交与预览一致的 source、dir、rescan，POST 的 rescan 为布尔值。选择方式二选一，`keys` 为非空字符串数组，`all:true` 为一次导入本次扫描全部可用候选。确认范围时建议使用预览实际返回的 source。仅提交选中项时优先用 keys。
+
+```json
+{"source":"megulit","rescan":false,"keys":["opaque-key"]}
+```
+
+```json
+{"ok":true,"source":"megulit","warning":"","added":["custom_example"],"bound":[],"skipped":[{"key":"stale-key","reason":"unavailable"}]}
+```
+
+服务端重新扫描，不接受客户端传入的任意候选对象。去重后在库锁内复核，整批最多保存一次。added、bound 返回启动器 ID。跳过原因包括 `unavailable`、`conflict`、`existing_or_busy`。只有空绑定会被补齐，已绑定、运行中的条目和其他元数据保持原样。新条目只在发现专用的 save 子目录时自动填入存档位置。重复同步不会重复建库。旧接口 `GET /api/scan_new?dir=...` 仍返回 `{ok,candidates,elapsed_ms,root}`，仅扫描目录，未提供批量接口所需的 key。
+
+## 游戏库与绑定
+
+`GET /api/games` 返回 `{ok:true,games:[]}`。缺少 games.json 会创建空库，已有文件不会因列举条目被改写。 `POST /api/add_game` 必填 title，可附 cover_url。 `POST /api/update_game` 必填 id，按字段合并。两者成功均返回 `{ok:true,game}`，可能带 message。 `POST /api/delete_game` 接收 `{"id":"custom_example"}`，只移除启动器记录。
+
+| 字段 | 写入规则 |
+| --- | --- |
+| `launch_type`、`launch_target` | exe 默认，folder_auto 可指定优先程序，steam 需数字 AppID 字符串，ppsspp 支持 ISO/CSO 或旧式模拟器路径加 launch_args[0] 镜像 |
+| `workdir`、`save_dir`、`launch_args` | 本地目录、专用存档目录、字符串数组。自动备份以 can_backup 判断 |
+| `megulit_game_id` | 非空 ID 字符串，最长 160 字符，可含字母、数字、下划线、点、冒号、连字符。null 清空。解除后再次请求联动仍会尝试自动匹配 |
+| `native_bilingual` | true 已支持，false 需要外部辅助，null 使用兼容资料，未知仍为 null |
+| `use_locale_emulator` | 布尔值，默认 false。只影响普通 exe 或 folder_auto 启动。联动由 MeguLit 控制转区 |
+| `steam_exe` | 可选，Steam 安装目录内的游戏 EXE，相对安装目录或完整路径。联动无现成条目时优先用于核对程序 |
+| `psp_resolution`、`psp_id` | 分辨率为整数 0–10，0 沿用模拟器配置，缺省以 4 倍为起点并保留更高的原设置。可选游戏编号最长 32 个字母、数字、下划线或连字符 |
+| 其他资料 | title、subtitle、studio、series、platform、cover、status、favorite、notes。更新还接受 hero、routes |
+
+游戏运行时禁止删除或更改启动目标、类型、绑定、工作及存档目录。返回的只读字段包括 `ready`、`ready_label`、`resolved_target`、`workdir_exists`、`save_exists`、`can_backup`、`running`、`japanese_launch`、`has_native_bilingual`、`needs_external_study_tool`、`megulit_available` 和可选 `study_hint`。普通入口就绪与 MeguLit 绑定有效性分别判断。只有明确不支持原生双语且非 PSP 时才提示 needs_external_study_tool，用户仍可主动请求联动。
+
+## POST /api/launch
+
+```json
+{"id":"custom_example","variant":"default","with_megulit":true,"scaling":"quality","auto_backup":true,"minimize_launcher":true}
+```
+
+- id 为启动器 ID。variant 默认 `default`。with_megulit 默认 false，minimize_launcher 默认 true。联动时 auto_backup 默认 true、scaling 默认 `quality`，普通启动默认关闭两项。scaling 可选 `quality`、`lite`、`simple`，传 null 可关闭。布尔字段不能传字符串。
+- `default` 联动支持 exe、folder_auto、steam，排除 PPSSPP。已关联时使用 MeguLit 原条目和已保存的学习语言，过期 ID 或多候选冲突时阻止启动。无绑定且无匹配时会尝试登记可验证的程序，Steam 需由 MeguLit 确认归属。普通联动成功后将 ID 保存在启动器。不要再另发 Steam、LE 或 EXE 启动请求。
+- `ja` 只适用于已配置的独立副本。检查 `japanese_launch.ready`，失败展示 reason。成功时此对象还含 exe、notice、save_dir、study_preset。可在本机有合规资源时执行 `python original_jp.py --help` 查看受支持的副本。联动按经过校验的副本程序匹配，不会用普通版的绑定替换该副本。保留资源、版本和正版授权检查，不自动改用其他版本。
+- 返回 `{ok,message,game}`，业务失败时 game 为 null。成功返回的 game 含 launched_variant。联动还包括本次真实的 resolved_target、game_pid、megulit_game_id。不要将这些运行时值回填覆盖原启动配置。相同 ID 运行中或冷却期内不能重复启动。
+- 超分异步等待目标窗口。联动按 PID 和真实映像核对，进程退出后更新 seconds，在可备份且已启用时更新 backup_status。play_count 和 last_played 在成功启动时更新。普通 Steam URI 启动不承诺时长或退出备份。日文独立副本使用独立存档和快照命名空间。
+
+### GET /api/tools/megulit/status
+
+连接成功返回 `{ok:true,reader}`。未连接返回 `{ok:false,message}`。仅在启动器托管的 MeguLit 会话中可读。不要将工具可用、进程已启动和译文已呈现合并成同一个状态。
+
+| reader 字段 | 含义 |
+| --- | --- |
+| phase、ready、pid、bound、attached | 服务阶段、阅读层就绪、游戏 PID、绑定状态、MeguLit 条目 ID。pid 为 0 时未绑定游戏 |
+| sequence、translationState、translationSource、translatedChars | 当前句序号、翻译状态、来源、译文长度。可按 PID 和序号检测换句，script 表示脚本来源 |
+| paired、renderMode、cs2Plane、dialogueArea | 当前兼容索引条数、idle / embed / read、CS2 绘制面、对话区域标志。普通游戏 paired 为 0 属正常情况 |
+| permission、overlay | hook 权限标志、阅读层窗口句柄字符串。状态不能证明画面无重影 |
+
+## 其他接口
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| GET /api/ping | 返回 `{ok,app:"GalgameLauncher"}` |
+| POST /api/heartbeat、POST /api/shutdown | 传 `{}`，返回 `{ok}`。关闭提示不会立即终止运行中的跟踪 |
+| POST /api/study | 传 `{}`，启动独立助手，返回 `{ok,message}` |
+| POST /api/saves | id、action 为 list / save / restore。恢复还需 version，返回 `{ok,versions}`。运行中只允许 list |
+| POST /api/pick_file | mode 为 dir / file_exe / file_iso / file_image，可选 initial_dir、game_id。返回 `{ok,path}`，取消时 ok 为 false 且 cancelled 为 true。图片会复制到封面目录 |
+| POST /api/open_dir | 传 path，文件路径取其父目录。返回 `{ok,message}` |
+| POST /api/vndb_search | 传 query，返回 `{ok,results}`，条目有 vndb_id、title、alttitle、released、studio、image_url |
+| POST /api/download_cover | 传 url、可选 game_id，返回 `{ok,path}` |
+
+## 学习助手与对照库
+
+以下 game_id 指启动器 ID。学习配置不支持 PSP。示例对白用于测试，导入前请核实来源。
 
 ## 游戏配置
 
@@ -10,7 +152,7 @@
 | GET /api/study/config?game_id=amakano_1 | {"ok":true,"config":完整配置}，新增游戏尚未保存时返回默认值 |
 | POST /api/study/config | {"ok":true,"config":合并后完整配置,"restart_study":true} |
 
-POST 请求上限 64 KiB，只接受 game_id 和非空 config。按字段合并，数组整体替换。不认识的字段会报错。例如只改部分字段：
+POST 请求上限 64 KiB，只接受 game_id 和非空 config。按字段合并，数组整体替换。不认识的字段会报错。下例只修改四个配置项。
 
 ~~~json
 {"game_id":"amakano_1","config":{"mode":"pairs","source":"clipboard","clipboard_lang":"zh","debounce_ms":250}}
@@ -56,7 +198,7 @@ POST 请求上限 64 KiB，只接受 game_id 和非空 config。按字段合并�
 }
 ~~~
 
-两份 .txt 必须分别声明 lang 为 ja 和 zh，可用可选字符串 scene 指定初始场景。每行一条，忽略空行及以 #、// 或分号开头的注释。单行最多 4096 字符。按以下优先级匹配：
+两份 .txt 必须分别声明 lang 为 ja 和 zh，可用可选字符串 scene 指定初始场景。每行一条，忽略空行及以 #、// 或分号开头的注释。单行最多 4096 字符。匹配按下表顺序进行。
 
 1. 语音前缀如 vo_00123、[vo_00123]、voice=xxx、voice_id=xxx、xxx.ogg、xxx.wav。取文件名，去音频扩展名，统一全半角和大小写。任一侧重复或缺失时跳过该标识，禁止再按行号配对。
 2. 无语音时匹配场景和显式行号，如 scene=school line=4 对白、school|4|对白，或 [school] 分段后写 4|对白。行号最多十位数字。
@@ -66,7 +208,7 @@ POST 请求上限 64 KiB，只接受 game_id 和非空 config。按字段合并�
 
 ## 返回值及出错处理
 
-上方脚本示例预检的 HTTP 200 返回：
+预检上方脚本时，HTTP 200 响应包含匹配明细。
 
 ~~~json
 {"ok":true,"report":{"preview":true,"ja_total":2,"zh_total":2,"matched":2,"coverage":1.0,"by_method":{"voice":1,"scene_line":1},"unmatched_ja":0,"unmatched_zh":0,"conflicts":0,"reasons":{},"issues":[],"inserted":0,"duplicates":0,"ambiguous_insertions":0}}
@@ -85,75 +227,3 @@ POST 请求上限 64 KiB，只接受 game_id 和非空 config。按字段合并�
 | 403 / 415 | Origin 或 Content-Type 不符，可能返回 HTML，先看状态再解码 |
 
 业务错误格式为 {"ok":false,"message":"错误说明"}。前端不要自动重试写入请求。测试入口为 python -B -m unittest discover -q。
-
-## 通用本地启动配置
-
-`POST /api/add_game` 和 `POST /api/update_game` 均接受下列字段。更新时省略字段会保留原值。两个写接口返回的 `game` 和 `GET /api/games` 的每一项均包含这两个字段。旧条目按默认值返回，读取列表不会重写游戏库。
-
-| 字段 | 新增时默认值 | 作用 |
-|---|---|---|
-| `use_locale_emulator` | `false` | 仅接受 JSON 布尔值。true 让普通本地启动经过 Locale Emulator。Steam 和 PPSSPP 保存该值但忽略它。 |
-| `native_bilingual` | `null` | true 表示游戏或已装补丁支持中日切换，false 表示确认不支持。null 清除人工标记，按内置资料判断，未知游戏仍为 null。 |
-
-传字符串、数字或给 `use_locale_emulator` 传 null 均返回 HTTP 400 和 `{"ok":false,"message":"…"}`，不保存修改。只读字段 `has_native_bilingual` 为最终判定，只有它严格等于 false 且启动类型不是 PPSSPP 时，`needs_external_study_tool` 才为 true。转区开关与语言能力彼此独立。
-
-新增游戏示例（`POST /api/add_game`）
-
-```json
-{
-  "title": "示例游戏",
-  "launch_type": "exe",
-  "launch_target": "E:/Games/Example/Game.exe",
-  "save_dir": "E:/Games/Example/save",
-  "launch_args": ["-window"],
-  "use_locale_emulator": true,
-  "native_bilingual": false
-}
-```
-
-使用返回的 `game.id` 调用 `POST /api/launch`，例如 `{"id":"custom_…","scaling":"lite","auto_backup":true}`。若要关闭转区并清除双语标记，向 `POST /api/update_game` 发送 `{"id":"custom_…","use_locale_emulator":false,"native_bilingual":null}`。
-
-- 省略 variant 或传 `default` 时适用。exe 与 folder_auto 先解析实际 EXE，再通过 `E:\Galgame\Tools\LocaleEmulator\LEProc.exe -run "<完整 EXE 路径>"` 启动，launch_args 使用字符串数组。程序缺失时列表显示未就绪，启动返回 HTTP 200、`ok:false`、含 LEProc.exe 路径的 message 和 `game:null`，不回退直启。
-- [LEProc 的 -run 规则](https://github.com/xupefei/Locale-Emulator/blob/master/LEProc/Program.cs)要求 EXE 旁存在独立配置。仅在实际转区启动时，若缺少 `Game.exe.le.config`，启动器以独占新建方式写入日区配置（ja-JP）。无法创建则返回失败。已有配置保持不变，其地区与非空 Parameter 优先。关闭转区不删除配置。
-- `ok:true` 代表已提交启动请求。Magpie 跟踪实际 EXE 所在目录。计时和自动备份等待对应游戏窗口与进程退出，忽略启动前已有窗口的进程。60 秒未匹配到窗口则释放运行锁并跳过计时和备份。普通转区使用原游戏 ID 和已配置的 save_dir，沿用原备份条件。
-- 通用转区不提供原文资源，不改变 `japanese_launch.ready` 或启用 MeguLit 联动。`variant:"ja"` 仍专用于已配置的独立日文副本，选择联动时由 MeguLit 管理转区，未联动时由启动器调用 LE。
-
-## 甜蜜女友双启动
-
-- `GET /api/games` 每个游戏增加 `japanese_launch`。禁用时返回 `{"ready":false,"reason":"…"}`。可用时附带 `exe` 文件名、独立 `save_dir`、`study_preset`。ready 表示静态条件满足，启动前还会核对清单、程序摘要、存档位置以及日区配置。
-- `POST /api/launch` 示例 `{"id":"amakano_ss","variant":"ja","scaling":"lite","auto_backup":true}`。省略 variant 或传 `default` 保留原启动流程。仅 `ja` 使用独立日文副本，不继承中文参数。未知版本、缺件、重复启动均返回 `{"ok":false,"message":"…","game":null}`，不回退中文。成功表示启动请求已提交，`game.launched_variant` 和 `game.resolved_target` 说明实际入口。原条目的 workdir、launch_target、save_dir 保持不变。
-- `scaling` 仍可用 lite、simple、quality。Magpie 仅跟踪独立目录。计时与自动备份等待日文 EXE 的窗口及进程退出，普通 LE 启动在 60 秒内没发现窗口则跳过，联动时等待已校验 PID 的进程句柄。两版共用运行锁，日文快照单独保存在 `backups/saves/<id>_ja`，中文存档恢复接口不读取它。
-- 如用户选择剪贴板预设，向 `POST /api/study/config` 传 `{"game_id":"amakano_ss","config":{"mode":"pairs","jp_key":"J","zh_key":"C","source":"clipboard","clipboard_lang":"ja"}}`，再重启学习助手。此 config 即 study_preset。共用同一游戏学习配置，启动不会自动改写。自定义 processes 须包含日文 exe。J/C 为预设字段，pairs 模式下用 Alt+F6 切换已确认的本地对照，不向游戏发送语言键。需自行配置文本源输出到剪贴板，切回中文可改回 OCR 或 zh。
-
-### 本地准备与移除
-
-在 Launcher 目录执行 `python original_jp.py amakano_1_plus amakano_ss amakano_ss_plus`，仅对尚未准备的 ID 执行。工具将筛选的资源复制到 `E:\Galgame\Tools\OriginalJP\<id>`，不复制存档、汉化更新、翻译代理 DLL 或破解程序。仅检查 KIF 公开头。副本采用本地 save 目录和 [LE 独立配置](https://github.com/xupefei/Locale-Emulator/blob/master/LEProc/Program.cs)，由 LEProc.exe -run 调用。拒绝覆盖已有副本。要停用时关闭游戏后将副本连同 save 整体归档到别处。1 PE 缺原文脚本，2 缺独立 cs2.exe，不能以 BootMenu 或汉化程序替代。
-
-## MeguLit 快捷启动与联动
-
-| 接口 | 约定 |
-|---|---|
-| `GET /api/tools` | `{"ok":true,"megulit":{"available":true},"locale_emulator":{"available":true}}`。按固定文件路径实时检测，不执行程序。 |
-| `GET /api/games` | 每项新增 `has_native_bilingual`（true / false / null 未核实）、`needs_external_study_tool` 和 `megulit_available`。仅已确认没有内置或补丁切换的非 PSP 游戏标记为需要外部工具。 |
-| `POST /api/add_game`、`POST /api/update_game` | 用 `native_bilingual` 标记已确认的官方或补丁能力，详见通用本地启动配置。学习配置中的 mode 不改变此能力。 |
-| `POST /api/tools/megulit` | 只接受 `{}`，固定调用 `E:\Galgame\Tools\MeguLit\MeguLit.exe`，以所在目录为 cwd。返回 `{"ok":true,"message":"…"}`。已运行时复用，缺失或启动失败时 ok 为 false。传路径或参数返回 HTTP 400。 |
-| `POST /api/launch` | `{"id":"amakano_ss","variant":"ja","with_megulit":true,"scaling":"quality","auto_backup":true}`。沿用现有字段。学习入口只接受日文版且 `needs_external_study_tool=true`。成功时 `game` 新增 `game_pid`、`megulit_game_id`，可用来核实绑定目标。 |
-| `GET /api/tools/megulit/status` | 已连接时返回 `{"ok":true,"reader":{"phase":"ready","ready":true,"pid":123,"bound":true,"attached":"game-…","permission":false,"overlay":"123456"}}`。未连接时 `ok=false` 并有 `message`。 |
-
-### 给前端的状态判断
-
-- 入口读取 `japanese_launch.ready`。2+ 日文入口在启动前返回 `ready:false`，`reason` 说明需要正版 SoftDenchi 运行库及有效授权。中文入口保持可用。夏日口袋 RB 使用独立双语注音版，保留 1.04 中文版及其存档。
-- 单击学习启动后等待响应，冷启动可能需要数十秒。失败时显示 `message`，不要二次发送普通启动。服务端已识别的 SdWrap 授权窗口不计游玩、不触发超分。静态就绪不代表正版授权已通过。
-- 返回成功后可每秒获取一次阅读状态，直到 `reader.pid === game.game_pid`、`reader.ready`、`reader.bound` 和 `reader.attached === game.megulit_game_id` 同时成立。此时可显示“阅读层已挂钩”。`permission` 表示存在权限提示，`overlay` 是窗口句柄字符串。挂钩状态不能证明已有正文或译文。
-- 联动启动省略 `scaling` 时使用 `quality`，传 `off` 可关闭。临时配置按比例全屏缩放，禁用 DirectFlip，让桌面继续合成阅读层。用户已有同程序同窗口类配置时保留原配置。自动备份须传 `auto_backup:true`。
-- 状态接口的 `reader.sequence` 是当前学习句序号，`translationState` 只有当前辅助文本非空才返回 `ready`，其余为 `idle` 或阅读器返回的 `pending`、`unverified`、`failed`。`translationSource`、`translatedChars`、`paired`、`renderMode` 分别表示来源、译文长度、已配对记录数和阅读模式。标题页开始预建索引，脚本就绪前配对数为零。`cs2Plane` 与 `dialogueArea` 表示当前配置是否启用 CS2 文本平面及对话区域。接口不返回台词内容，也不保证屏幕已完成绘制。
-
-### 本机实现及边界
-
-《甜蜜女友 SS》只对已核验的日文程序启用固定对话区域。CS2 可写文本平面没有逐字坐标时，保留内嵌模式，避免第三句后自动退回阅读模式。优先使用已校准的区域。只读取指定版本的本地明文汉化补丁 `UPDATE09.int`，按整场记录号和语音标识匹配 MeguLit 当前剧本。场景签名重复、控制码无法解析或原句不符时不填入中文，由阅读器沿用已有翻译设置。
-
-MeguLit 1.4.48 的桌面宿主通过内置 Node 运行 `services/server.cjs`。启动器为自己启动的实例临时使用普通权限选项和进程级预加载，复用桌面的 Runtime 及服务分发。以一次性令牌核验回环连接后立即关闭监听端口，不对前端暴露任意脚本或路径。不会改写 MeguLit 安装源码。用户另行打开的实例没有该通道，需先关闭一次。版本升级后应重新验证内部接口。
-
-联动按路径查库，缺失才调用 `save_game`，为该日文条目启用日区，执行 `launch_prepare`、请求阅读窗口、`launch`。不同版本的合并、重定向或替代启动器会被拒绝。桌面实例可跨游戏复用，服务正常结束时关闭空闲的自有实例。阅读语言按日文、中文排列。实际翻译依赖本机的翻译源与游戏捕获。
-
-`python library_audit.py` 只读核对游戏清单，逐条报告图片尺寸、路径、转区、双语能力、未配置的存档及运行限制。图片解码需要 Pillow。`games.json`、存档、运行时及本机审计结果均不纳入 Git。

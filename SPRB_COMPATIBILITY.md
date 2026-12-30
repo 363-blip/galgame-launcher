@@ -7,15 +7,15 @@
 | 版本 | 游戏 ID | 入口与存档 |
 |---|---|---|
 | 1.04 汉化 | `summer_pockets_rb` | 原目录的 `SummerPocketsRB_cn.exe` 和 `save_chs` |
-| Summer Pockets RB · 中日双语注音版 | `summer_pockets_rb_bilingual_v2` | `E:\Galgame\Tools\SPRB_Bilingual_v2\SiglusEngineGBK.exe` 和同目录 `savedata` |
+| Summer Pockets RB · 中日双语注音版 | `summer_pockets_rb_bilingual_v2` | `<游戏根目录>\Tools\SPRB_Bilingual_v2\SiglusEngineGBK.exe` 和同目录 `savedata` |
 
 双语版使用普通 EXE 启动，`native_bilingual=true`、`use_locale_emulator=false`。补丁将带注音的日文和中文同时显示。后端启动前核验专用路径、引擎、注音文件和回滚副本，核验失败会阻止启动。两个条目的游戏时长、存档目录与快照 ID 独立。
 
-本机 `games.json` 由 Git 忽略。登记前游戏库已备份到 `E:\Galgame\_补丁与压缩包备份\SPRB_library_before_v2_9882baf0d424.json`，原有 19 条记录保持一致。在 Launcher 目录可用 `python sprb_bilingual.py verify` 核验关键文件，入口丢失时可运行 `python sprb_bilingual.py register` 重新登记。仅在目标不存在且保留相同来源与清单时使用 `python sprb_bilingual.py build` 重建，已有目录不会被覆盖。
+本机 `games.json` 由 Git 忽略。登记前游戏库已备份到 `<游戏根目录>\_补丁与压缩包备份\SPRB_library_before_v2_9882baf0d424.json`，原有 19 条记录保持一致。在 Launcher 目录可用 `python sprb_bilingual.py verify` 核验关键文件，入口丢失时可运行 `python sprb_bilingual.py register` 重新登记。仅在目标不存在且保留相同来源与清单时使用 `python sprb_bilingual.py build` 重建，已有目录不会被覆盖。
 
 ## 2.0 基线与独立目录
 
-- 2.0 完整包在 `E:\Galgame\夏日纯臻汉化组V2.0最终版汉化补丁\夏日纯臻汉化组V2.0最终版汉化补丁`。362 个文件全部复制并核对，其中两份原始 GBK 改用 .orig.bak 文件名。ZIP 只读取两份注音资源，未安装还原脚本。
+- 2.0 完整包在 `<游戏根目录>\夏日纯臻汉化组V2.0最终版汉化补丁\夏日纯臻汉化组V2.0最终版汉化补丁`。362 个文件全部复制并核对，其中两份原始 GBK 改用 .orig.bak 文件名。ZIP 只读取两份注音资源，未安装还原脚本。
 - GBK 引擎为 32 位 PE，16 项直接导入的 DLL 均在本机可找到。程序中有 `Scene.gbk`、`Gameexe.gbk` 和 `savedata` 文件名。独立存档目录已建空，首次运行时应核实实际落盘位置。补丁自带说明建议出现字体提示时选择 QingYuanSP 或 KaiGenSP。
 - 2.0 附带的日文引擎引用 `Scene.pck`，现有来源中没有该文件。仅登记使用独立 `Scene.gbk` 的双语入口，不提供日文引擎入口。
 - 与 1.00、1.04 RAR 文件清单对照，排除旧汉化的 433 张图片、7 份中文数据表及 spfont.otf。未带入旧引擎、DLL、.chs 或存档。通过 NTFS 硬链接共享 8,891 个原版资源共 8,190,823,705 字节。新目录共 9,257 个文件，独立文件共 941,301,858 字节。搭建后再次核对原目录全部文件摘要，均与备份一致。
@@ -32,7 +32,7 @@
 
 ## 备份和核验范围
 
-- 来源为 `E:\Galgame\Summer Pockets REFLECTION BLUE\`。先完整复制到 `E:\Galgame\_补丁与压缩包备份\SPRB_backup_before_bilingual_v1\`，再核验压缩包。
+- 来源为 `<游戏根目录>\Summer Pockets REFLECTION BLUE\`。先完整复制到 `<游戏根目录>\_补丁与压缩包备份\SPRB_backup_before_bilingual_v1\`，再核验压缩包。
 - 9,366 个文件共 8,800,682,675 字节，包含 `save_chs` 的 8 个文件（2,819,520 字节）。目录清单相同，逐文件 SHA-256 一致，副本与原件不共用文件标识。核验后再查原目录，全部路径与大小一致，根目录与存档的 25 个文件摘要未变。
 - 同级 `SPRB_backup_before_bilingual_v1.sha256.json` 为相对路径到 SHA-256 的映射。清单自身 SHA-256 为 `6a7779c2d6c8e8f94c1b656632535af75091ae2cc83504c67f70be8ee30e927f`。
 - `Summer Pockets Reflection Blue 中日双语补丁\SPRB_中日双语补丁_v1_注音版.zip` 的 SHA-256 为 `ce06f4da561efe7f0b166d2d439d084998b7655186b2bad762eb1dbef015ac84`。4 项 CRC 均通过。
