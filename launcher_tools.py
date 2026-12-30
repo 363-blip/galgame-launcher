@@ -15,6 +15,12 @@ NAMES = {
     'locale_emulator': ('LocaleEmulator', 'LEProc.exe'),
     'ppsspp': ('PPSSPP', 'PPSSPPWindows64.exe', 'PPSSPPWindows.exe'),
 }
+INFO = {
+    'magpie': ('Magpie', '将窗口化游戏全屏放大，提供多档超分效果。', 'Blinue/Magpie'),
+    'megulit': ('MeguLit', '同步游戏库、启动阅读层并统计收藏的日语生词。', 'ilynthn/MeguLit'),
+    'locale_emulator': ('Locale Emulator', '按日语区域设置启动本地游戏。', 'xupefei/Locale-Emulator'),
+    'ppsspp': ('PPSSPP', '运行 PSP 镜像并调整游戏内部分辨率。', 'hrydgard/ppsspp'),
+}
 LOCK = threading.RLock()
 
 
@@ -81,9 +87,17 @@ def describe():
     result = {}
     for key in NAMES:
         raw = config.get(key)
-        exe = expand(key, raw) if raw else discover(key)
-        result[key] = dict(configured=raw, path=str(exe), available=exe.is_file(),
-                           source='configured' if raw else 'auto')
+        detected = discover(key)
+        exe = expand(key, raw) if raw else detected
+        name, description, repo = INFO[key]
+        available = exe.is_file()
+        source = ("custom" if raw else "auto") if available else "missing"
+        labels = {"auto": "已自动检测", "custom": "自定义路径可用",
+                  "missing": "自定义路径失效" if raw else "未检测到"}
+        result[key] = dict(configured=raw, path=str(exe), available=available, source=source,
+                           detected_path=str(detected) if detected.is_file() else None,
+                           display_name=name, description=description, status_label=labels[source],
+                           download_url=f"https://github.com/{repo}/releases")
     return result
 
 

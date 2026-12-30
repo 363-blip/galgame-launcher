@@ -1,10 +1,11 @@
 """Read-only discovery and idempotent, selective import into the launcher."""
-from contextlib import closing
+from contextlib import closing, contextmanager, ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -31,13 +32,51 @@ def entry(title, exe, profile, game_id=None):
                 platform="Steam" if steam else "PC 独立", source="megulit" if game_id else "megulit_scan")
 
 
+@contextmanager
+def readonly_store(database):
+    """Never create SQLite journals or shared-memory files in MeguLit's directory."""
+    wal = database.with_name(database.name + "-wal")
+    journal = database.with_name(database.name + "-journal")
+
+    def stamp(path):
+        try:
+            st = path.stat()
+            return st.st_ino, st.st_size, st.st_mtime_ns
+        except FileNotFoundError:
+            return None
+
+    def snapshot():
+        if journal.exists():
+            raise sqlite3.OperationalError("MeguLit 正在写入")
+        return stamp(database), stamp(wal)
+
+    before = snapshot()
+    with ExitStack() as stack:
+        url = database.as_uri() + "?mode=ro&immutable=1"
+        # Immutable SQLite ignores WAL frames. For a live writer, read only a
+        # stable private copy of the DB and WAL so SQLite can rebuild its own shm.
+        if before[1] and before[1][1]:
+            tmp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            copy = tmp / database.name
+            shutil.copyfile(database, copy)
+            shutil.copyfile(wal, tmp / wal.name)
+            if snapshot() != before:
+                raise sqlite3.OperationalError("MeguLit 数据正在更新")
+            url = copy.as_uri() + "?mode=ro"
+        db = stack.enter_context(closing(sqlite3.connect(url, uri=True, timeout=1)))
+        db.execute("PRAGMA query_only=ON")
+        db.execute("PRAGMA temp_store=MEMORY")
+        yield db
+        if snapshot() != before:
+            raise sqlite3.OperationalError("MeguLit 数据正在更新")
+
+
 def read_megulit(tool, rescan=False):
     database = tool.parent / "data/megulit.sqlite"
     if not tool.is_file() or not database.is_file():
         raise FileNotFoundError("未找到 MeguLit 或尚未初始化游戏库")
     rows, excluded = [], set()
-    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
-        db.execute("PRAGMA query_only=ON")
+    with readonly_store(database) as db:
         for mid, title, exe, raw, removed, hidden in db.execute(
                 "SELECT id,title,executable,original,removed_at,hidden_at FROM games ORDER BY id"):
             if removed is not None or hidden is not None:

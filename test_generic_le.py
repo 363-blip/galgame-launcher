@@ -65,6 +65,71 @@ class GenericLaunchTests(unittest.TestCase):
                     save_dir=str(self.save))
         return self.request("add_game", {**body, **kwargs})["game"]
 
+    def test_tool_health_rescan_preserves_custom_config(self):
+        with patch.object(server.launcher_tools, "CONFIG", self.folder / "settings.json"):
+            data = self.request("tools/config", {"tools":{"locale_emulator":str(self.le)}})
+            self.assertEqual(data["tools"]["locale_emulator"]["source"], "custom")
+            self.le.unlink()
+            scan = self.request("tools/rescan", {})["tools"]
+            self.assertEqual(set(scan), set(server.launcher_tools.NAMES))
+            for item in scan.values():
+                self.assertIn(item["source"], ("auto","custom","missing"))
+                self.assertRegex(item["download_url"], r"^https://github\.com/[^/]+/[^/]+/releases$")
+                for k in ("description","display_name","status_label"):
+                    self.assertTrue(item[k])
+            self.assertEqual(scan["locale_emulator"]["source"], "missing")
+            self.le.touch()
+            self.assertEqual(self.request("tools/rescan", {})["tools"], data["tools"])
+            self.request("tools/rescan", {"delete":True}, 400)
+
+    def test_per_game_scaling(self):
+        self.assertEqual(self.add()["scaling_mode"], "inherit")
+        game = self.add(scaling_mode="quality")
+        self.assertEqual(game["scaling_mode"], "quality")
+        self.assertEqual(self.request("games")["games"][0]["scaling_mode"], "quality")
+        result = self.request("launch", dict(id=game["id"], scaling="lite"))
+        self.assertEqual(result["game"]["effective_scaling_mode"], "quality")
+        self.assertEqual(self.scale.call_args.args[1], "quality")
+        second = self.add(scaling_mode="simple")
+        self.request("update_game",dict(id=second["id"], scaling_mode="off"))
+        self.scale.reset_mock()
+        self.request("launch", dict(id=second["id"], scaling="quality"))
+        self.scale.assert_not_called()
+        third = self.add(scaling_mode="off")
+        response = self.request("launch", dict(id=third["id"], scaling="lite", scaling_mode="simple"))
+        self.assertEqual(response["game"]["effective_scaling_mode"], "simple")
+        self.assertEqual(response["game"]["scaling_mode"], "off")
+        self.assertEqual(self.scale.call_args.args[1], "simple")
+        self.assertNotIn("effective_scaling_mode",server.load_games()[0])
+        self.assertEqual(server.launch_scaling(dict(with_megulit=True), {}), "quality")
+        self.assertEqual(server.launch_scaling(dict(scaling="lite"), dict(scaling_mode="inherit")), "lite")
+        self.assertEqual(server.launch_scaling(dict(scaling_mode="quality"), dict(launch_type="ppsspp")), "off")
+
+    def test_invalid_scaling_before_launch(self):
+        game = self.add()
+        for option in (None, 42, "ultra", [], False):
+            for name in ("add_game", "update_game", "launch"):
+                self.request(name, dict(id=game["id"], scaling_mode=option), 400)
+        self.request("launch", dict(id=game["id"], scaling="ultra"), 400)
+        server.spawn_foreground.assert_not_called()
+
+    def test_readonly_progress_and_maintenance_api(self):
+        with patch.object(server, "MEGULIT", self.folder / "missing.exe"):
+            report = self.request("study/progress")
+            self.assertTrue(report["ok"])
+            self.assertFalse(report["available"])
+            self.assertEqual(len(report["last_7_days"]),7)
+        for body in ({}, {"preview":"false"}, {"preview":False,"dir":"."},
+                     {"preview":0}, {"preview":True,"game_ids":[]},
+                     {"preview":False, "game_ids":[server.original_jp.PLUS]}):
+            self.request("tools/dedupe_hardlinks",body,400)
+        with patch.object(server.dedupe, "eligible_ids", return_value=[]):
+            result = self.request("tools/dedupe_hardlinks", {"preview":True})
+            self.assertEqual(result["estimated_bytes"], 0)
+        server.ACTIVE.add("running")
+        self.request("tools/dedupe_hardlinks", {"preview":False},409)
+        self.assertFalse(server.dedupe.LOCK.locked())
+
     def test_fields_round_trip(self):
         for native, needs in [(False, True), (True, False), (None, False)]:
             added = self.add(use_locale_emulator=True, native_bilingual=native)
@@ -220,7 +285,9 @@ class GenericLaunchTests(unittest.TestCase):
             self.request("tools/config", {"tools":{"locale_emulator":str(self.le)}})
             self.assertEqual(self.request("tools/config")["tools"]["locale_emulator"]["path"], str(self.le))
             self.request("tools/config", {"tools":{"locale_emulator":None}})
-            self.assertEqual(self.request("tools/config")["tools"]["locale_emulator"]["source"], "auto")
+            status = self.request("tools/config")["tools"]["locale_emulator"]
+            self.assertEqual(status["source"], "auto" if status["available"] else "missing")
+            self.assertIsNone(status["configured"])
 
     def test_steam_and_ppsspp_ignore_le(self):
         self.le.unlink()

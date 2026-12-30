@@ -7,6 +7,8 @@ import launcher_tools
 import compatibility
 import platforms
 import catalog
+import study_stats
+import dedupe
 # Study is optional. A damaged helper must never prevent a game launch.
 try:
     from learning import PROFILES
@@ -66,7 +68,26 @@ def reader_exe():
     return MEGULIT or launcher_tools.path("megulit")
 
 
+SCALING_MODES = ("inherit", "quality", "lite", "simple", "off")
+
+
+def validate_scaling(body):
+    if body.get("scaling_mode", "inherit") not in SCALING_MODES:
+        raise ValueError("scaling_mode 必须是 inherit、quality、lite、simple 或 off")
+
+
+def launch_scaling(body, game):
+    # Older clients always send the toolbar value in scaling.
+    if game.get("launch_type") == "ppsspp":
+        return "off"
+    for mode in (body.get("scaling_mode"), game.get("scaling_mode")):
+        if mode in SCALING_MODES and mode != "inherit":
+            return mode
+    return body.get("scaling", "quality" if body.get("with_megulit") else "off") or "off"
+
+
 def validate_launch_options(body):
+    validate_scaling(body)
     if "launch_type" in body and body["launch_type"] not in ("steam","exe","folder_auto","ppsspp"):
         raise ValueError("启动类型无效")
     args = body.get("launch_args", [])
@@ -403,6 +424,7 @@ def enrich_game(game):
     g = dict(game)
     g.setdefault("use_locale_emulator", False)
     g.setdefault("native_bilingual", None)
+    g.setdefault("scaling_mode", "inherit")
     g.setdefault("megulit_game_id", None)
     ltype = g.get("launch_type", "exe")
     workdir = g.get("workdir", "")
@@ -498,6 +520,8 @@ def launch_game_by_id(game_id, minimize_launcher=True, auto=False, variant="defa
             return False, "无效启动版本", None
         if type(with_megulit) is not bool:
             return False, "with_megulit 须为布尔值", None
+        if dedupe.LOCK.locked() and game_id in original_jp.GAMES:
+            return False, "正在核验日文副本，请稍后再启动", None
         if game_id in ACTIVE or time.monotonic() < COOLDOWN.get(game_id, 0):
             return False, "游戏已运行或正在启动", None
         if not with_megulit:
@@ -874,6 +898,13 @@ class LauncherHandler(BaseHTTPRequestHandler):
             except (ValueError, OSError, ImportError) as e:
                 return self._send_json({"ok": False, "message": str(e)},400)
 
+        if path == "/api/study/progress":
+            try:
+                report = study_stats.progress(reader_exe(), load_games())
+            except (OSError, ValueError, RuntimeError):
+                report = study_stats.empty(datetime.now().date(), "unreadable")
+            return self._send_json(dict(ok=True, **report))
+
         if path == "/api/ping":
             return self._send_json({"ok": True, "app": "GalgameLauncher"})
 
@@ -1007,6 +1038,26 @@ class LauncherHandler(BaseHTTPRequestHandler):
             except (OSError, ValueError) as exc:
                 return self._send_json({"ok":False, "message":str(exc)},400)
 
+        if path == "/api/tools/dedupe_hardlinks":
+            if not isinstance(body, dict) or set(body) - {"preview", "game_ids"}:
+                raise ValueError("仅接受 preview 和可选 game_ids")
+            if "game_ids" in body and not isinstance(body["game_ids"], list):
+                raise ValueError("game_ids 需要数组")
+            with DATA_LOCK:
+                if ACTIVE or not dedupe.LOCK.acquire(False):
+                    return self._send_json(dict(ok=False, message="有游戏或去重任务正在运行"), 409)
+            try:
+                report = dedupe.run(body.get("preview"), body.get("game_ids"))
+            finally:
+                dedupe.LOCK.release()
+            return self._send_json(dict(ok=True, **report))
+
+        if path == "/api/tools/rescan":
+            if body != {}:
+                raise ValueError("重新探测只接受空对象")
+            # Re-read current config and probe each executable on every request.
+            return self._send_json({"ok": True, "tools": launcher_tools.describe()})
+
         if path == "/api/import_games":
             if not isinstance(body, dict) or set(body) - {"source", "dir", "rescan", "keys", "all"}:
                 raise ValueError("无效批量导入请求")
@@ -1070,6 +1121,9 @@ class LauncherHandler(BaseHTTPRequestHandler):
             return self._send_json({"ok": ok, "message": msg})
 
         if path == "/api/launch":
+            validate_scaling(body)
+            if body.get("scaling") not in (None, "quality", "lite", "simple", "off"):
+                raise ValueError("scaling 必须是 quality、lite、simple、off 或 null")
             min_win = body.get("minimize_launcher", True)
             auto = body.get("auto_backup", body.get("with_megulit") is True)
             if type(auto) is not bool or type(min_win) is not bool:
@@ -1079,8 +1133,9 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 auto=auto, variant=body.get("variant", "default"),
                 with_megulit=body.get("with_megulit", False))
             if ok and game:
-                preset = body.get("scaling", "quality" if body.get("with_megulit") else None)
-                if isinstance(preset, str):
+                preset = launch_scaling(body, game)
+                game["effective_scaling_mode"] = preset
+                if preset != "off":
                     scale_game = game
                     if game.get("game_pid") or game.get("launched_variant") == "ja" or uses_locale_emulator(game):
                         scale_game = dict(game, workdir=os.path.dirname(game["resolved_target"]))
@@ -1111,7 +1166,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
             allowed = ("title", "subtitle", "studio", "series", "platform", "cover", "hero",
                        "launch_type", "launch_target", "launch_args", "workdir", "save_dir",
                        "status", "favorite", "notes", "routes", "native_bilingual",
-                       "use_locale_emulator","psp_resolution","psp_id","steam_exe","megulit_game_id")
+                       "use_locale_emulator","psp_resolution","psp_id","steam_exe","megulit_game_id","scaling_mode")
             if gid in ACTIVE and any(k in body for k in ("save_dir", "workdir", "launch_target", "megulit_game_id", "launch_type") if k in body and body[k] != games[idx].get(k)):
                 raise ValueError("请在游戏退出后修改启动和存档路径")
             if "cover" in body and "hero" not in body and games[idx].get("hero") in ("", None, games[idx].get("cover")):
@@ -1157,6 +1212,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 "launch_args": body.get("launch_args") or [],
                 "use_locale_emulator": body.get("use_locale_emulator", False),
                 "native_bilingual": body.get("native_bilingual"),
+                "scaling_mode": body.get("scaling_mode", "inherit"),
                 "workdir": workdir,
                 "save_dir": save_dir,
                 "status": body.get("status") or "未玩",

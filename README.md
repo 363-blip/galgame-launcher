@@ -29,9 +29,11 @@ python -m pip install requests Pillow
 | 全屏超分 | [Magpie Releases](https://github.com/Blinue/Magpie/releases) | `Tools/Magpie/Magpie.exe` |
 | 游戏库和阅读层 | [MeguLit Releases](https://github.com/ilynthn/MeguLit/releases) | `Tools/MeguLit/MeguLit.exe` |
 | 日文区域模拟 | [Locale Emulator Releases](https://github.com/xupefei/Locale-Emulator/releases) | `Tools/LocaleEmulator/LEProc.exe` |
-| PSP 模拟 | [PPSSPP 下载](https://www.ppsspp.org/download/) | `Tools/PPSSPP/PPSSPPWindows64.exe` 或 `PPSSPPWindows.exe` |
+| PSP 模拟 | [PPSSPP Releases](https://github.com/hrydgard/ppsspp/releases) | `Tools/PPSSPP/PPSSPPWindows64.exe` 或 `PPSSPPWindows.exe` |
 
 请完整解压工具并先单独启动一次，完成工具自己的初始化。启动器也会检查项目内的 `Tools`、常用安装目录和 PATH。可用 `GET /api/tools/config` 查看探测结果，或用 `POST /api/tools/config` 指定程序或所在文件夹。传 `null` 可恢复自动探测。游戏根目录内的自定义工具路径尽量以相对路径保存。移动游戏文件后仍需核对游戏库中的工作目录、启动目标和存档位置。
+
+用 `POST /api/tools/rescan` 提交空对象可重新体检。工具状态包含当前路径、自动探测到的候选路径、来源、状态文字和官方 Release 地址。自定义路径失效时保留原设置。
 
 ### 建库与同步
 
@@ -61,6 +63,12 @@ python -m pip install requests Pillow
 
 `variant: "ja"` 是已配置独立日文副本的兼容入口。兼容信息位于 `compatibility.json`。版本、资源和授权检查通过后才会启动。特定引擎的嵌入、假名和本地译文匹配依赖对应游戏版本和用户拥有的资源，其他作品的表现需要分别验证。
 
+每款游戏的 `scaling_mode` 默认 inherit，跟随全局工具栏。可单独指定 quality、lite、simple 或 off。临时覆盖时在启动请求中传 scaling_mode，保存在游戏库里的设置不会改变。
+
+## 可选的 NTFS 资源去重
+
+`POST /api/tools/dedupe_hardlinks` 支持预览与执行。仅处理已登记 OriginalJP 副本中，位于同一 NTFS 卷、双方都设置 Windows 只读位、大小至少 1 MiB、SHA-256 完全相同的指定媒体资源。普通可写文件即使内容相同也会跳过。先退出游戏，再使用 `{"preview":true}` 核对范围，确认后才传 `{"preview":false}`。硬链接共享底层文件。日后更新游戏或安装补丁前先恢复为独立文件，避免原地写入同时影响两份路径。完整约束和返回值见 [接口文档](STUDY_API.md)。
+
 ## 存档与隐私
 
 - 每款游戏请设置专用的存档子目录。程序目录、共享的 PSP SAVEDATA 根目录、包含链接或可执行程序的目录不能用于备份。单次上限为 256 MiB、5000 个文件。
@@ -79,6 +87,8 @@ python -m pip install requests Pillow
 | Alt + F9 | 收藏当前词 |
 
 游戏自身提供的语言切换键仍由玩家操作。剪贴板输入须显式启用并配置对应进程。导入对照时先预览，再确认写入。接口、范围与错误格式见 [学习配置与对照导入](STUDY_API.md#游戏配置)。
+
+`GET /api/study/progress` 只读统计 MeguLit 词本的累计收词、今日新增、最近七天趋势和各作品词数。单纯查词不会计入收藏。工具缺失、空库或暂时无法读取时返回零值，原数据库保持不变。
 
 ## 开发与分发
 

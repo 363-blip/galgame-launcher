@@ -39,6 +39,8 @@ class PortableTests(unittest.TestCase):
             custom.touch()
             info = tools.update({"tools": {key: "custom"}})[key]
             self.assertEqual(tools.path(key), custom)
+            self.assertEqual(info["detected_path"], str(path))
+            self.assertEqual(info["source"], "custom")
             self.assertFalse(Path(info["configured"]).is_absolute())
             self.assertTrue(info["available"])
             before = self.config.read_bytes()
