@@ -101,6 +101,12 @@ class LaunchTests(unittest.TestCase):
                     workdir=str(exe.parent), save_dir=str(exe.parent / "savedata"))
         self.assertEqual(jp.check(game, full=True), exe)
         self.assertFalse(jp.status(dict(game, save_dir=str(self.src / "save")))["ready"])
+        with patch.object(jp, "check", side_effect=ValueError(jp.SUMMER_NOTICE)), \
+             patch.object(server, "load_games", return_value=[game]):
+            self.assertFalse(server.enrich_game(game)["ready"])
+            self.assertFalse(self.post(dict(id=jp.SUMMER))["ok"])
+            self.assertFalse(self.post(dict(id=jp.SUMMER, variant="ja", with_megulit=True))["ok"])
+            self.spawn.assert_not_called()
         (exe.parent / "unverified.exe").touch()
         with self.assertRaises(ValueError):
             jp.check(game, full=True)
@@ -133,9 +139,12 @@ class LaunchTests(unittest.TestCase):
     def test_shortcut_and_deduplication(self):
         endpoint = "/api/tools/megulit"
         self.assertFalse(self.post({"path": "not-allowed.exe"}, endpoint)["ok"])
-        self.assertTrue(self.post({}, endpoint)["ok"])
-        self.assertTrue(self.post({}, endpoint)["ok"])
-        self.spawn.assert_called_once_with([str(self.tool)], cwd=str(self.tool.parent))
+        with patch.object(server.megulit, "desktop") as desktop:
+            desktop.proc.poll.return_value = None
+            self.assertTrue(self.post({}, endpoint)["ok"])
+            self.assertTrue(self.post({}, endpoint)["ok"])
+            desktop.open.assert_called_once_with(self.tool)
+        self.spawn.assert_not_called()
         server.save_games.assert_not_called()
 
     def test_manual_megulit(self):
@@ -155,6 +164,28 @@ class LaunchTests(unittest.TestCase):
             link.assert_called_once_with(self.tool, self.exe, "SS")
             self.assertFalse(self.post(body)["ok"])
         self.spawn.assert_not_called()
+
+    def test_authorization_dialog_is_not_playtime(self):
+        body = dict(id=self.gid, variant="ja", with_megulit=True, scaling="quality")
+        with patch.object(server.megulit.desktop, "launch", return_value={"pid": 99, "id": "test"}), \
+             patch.object(server.scaling, "path_for", return_value=self.exe), \
+             patch.object(server.scaling, "reveal_game", return_value=None), \
+             patch.object(server.scaling, "authorization_dialog", return_value=55), \
+             patch.object(server.scaling, "start") as scale, patch.object(server.scaling, "k") as api:
+            result = self.post(body)
+            self.assertFalse(result["ok"])
+            self.assertIn("SdWrap", result["message"])
+            self.assertFalse(server.ACTIVE)
+            scale.assert_not_called()
+            api.CloseHandle.assert_called_once()
+            server.save_games.assert_not_called()
+
+    def test_known_shift_jis_label(self):
+        data = b'<?xml encoding="Shift_JIS"?>' + jp.LOCAL_SAVE
+        data += "<title>甜蜜女友Second Season</title>".encode("gbk")
+        fixed = jp.local_startup(data)
+        self.assertIn("アマカノ".encode("cp932"), fixed)
+        self.assertEqual(fixed, jp.local_startup(fixed))
 
     def test_linked_rejections(self):
         body = dict(id=self.gid, variant="ja", with_megulit=True)

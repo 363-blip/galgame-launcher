@@ -97,9 +97,11 @@ def open_megulit():
             for pid in {pid for _, pid in scaling.windows()}:
                 if scaling.path_for(pid) == MEGULIT:
                     return True, "MeguLit 已运行"
-            megulit_process = spawn_foreground([str(MEGULIT)], cwd=str(MEGULIT.parent))
+            with megulit.LOCK:
+                megulit.desktop.open(MEGULIT)
+                megulit_process = megulit.desktop.proc
             return True, "已提交 MeguLit 启动请求"
-        except OSError as exc:
+        except (OSError, RuntimeError) as exc:
             return False, f"MeguLit 启动失败：{exc}"
 
 
@@ -464,6 +466,8 @@ def enrich_game(game):
     g["workdir_exists"] = bool(workdir) and os.path.isdir(workdir)
     g["running"] = g["id"] in ACTIVE
     g["japanese_launch"] = original_jp.status(g)
+    if g["id"] == original_jp.SUMMER and not g["japanese_launch"]["ready"]:
+        g.update(ready=False, ready_label=g["japanese_launch"]["reason"], resolved_target="")
     g["has_native_bilingual"] = native_bilingual(g)
     g["needs_external_study_tool"] = (g["has_native_bilingual"] is False
                                       and ltype != "ppsspp")
@@ -514,13 +518,19 @@ def launch_game_by_id(game_id, minimize_launcher=True, auto=False, variant="defa
         handle = scaling.k.OpenProcess(0x100000, False, pid)
         if not handle or scaling.path_for(pid) != exe:
             raise RuntimeError("无法跟踪游戏进程")
+        hwnd = scaling.reveal_game(pid, exe)
+        if hwnd:
+            _force_foreground_hwnd(hwnd)
+        if scaling.authorization_dialog(pid):
+            # The host can hide the game again while minimizing its library.
+            time.sleep(.45)
+            dialog = scaling.reveal_game(pid, exe)
+            if dialog and dialog == scaling.authorization_dialog(pid):
+                _force_foreground_hwnd(dialog)
+            return False, "SdWrap 授权窗口阻止启动，请检查正版 SoftDenchi 授权和运行库", None
         threading.Thread(target=track_session, args=(None, game_id, auto, exe),
                          kwargs=dict(japanese_copy=True, game_handle=handle), daemon=False).start()
         tracking = True
-        for hwnd, owner, _ in _enum_visible_windows():
-            if owner == pid:
-                _force_foreground_hwnd(hwnd)
-                break
         with DATA_LOCK:
             games = load_games()
             current = next(g for g in games if g["id"] == game_id)
@@ -559,6 +569,11 @@ def _launch(game_id, minimize_launcher, auto, variant="default"):
         return False, "未找到该游戏条目", None
 
     g = games[idx]
+    if game_id == original_jp.SUMMER and variant == "default":
+        try:
+            original_jp.check(g, full=True)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            return False, f"日文入口不可用：{exc}", None
     if game_id == sprb_bilingual.ID:
         # Never fall back to the Japanese engine or counter if this edition is incomplete.
         try:

@@ -10,6 +10,10 @@ ROOT = Path(r"E:\Galgame")
 RUNTIMES = ROOT / "Tools/OriginalJP"
 SUMMER = "summer_pockets_rb_jp"
 PLUS = "amakano_2_plus"
+# This local engine references an unauthorized loader. The isolated copy did not
+# reach a game window. Never copy the loader or redirect to the patched install.
+UNSUPPORTED_SUMMER_SHA256 = "859b4feee5e01fc156a3279153c70e12618458ff056c072e5c4b296fdcb329e5"
+SUMMER_NOTICE = "当前日文引擎依赖非原版组件，请提供独立正版日文程序和配套资源"
 PLUS_FOLDER = Path("amakano_2_plus_jp/アマカノ2+ ボイス特典付き限定版/アマカノ2+")
 LE = ROOT / "Tools/LocaleEmulator/LEProc.exe"
 # Folder, original executable, known translation overlays (including older patches).
@@ -44,6 +48,15 @@ def target(gid):
 
 def local_startup(data):
     # Only change the active save path in the independent copy, preserving encoding.
+    # Three old Chinese distributions kept GBK display labels under a Shift_JIS
+    # declaration. Restrict the correction to known complete title/brand fields.
+    if b'encoding="Shift_JIS"' in data[:100]:
+        for old, new in (("甜蜜女友Second Season", "アマカノ ～Second Season～"),
+                         ("甜蜜女友Second Season＋", "アマカノ ～Second Season～＋"),
+                         ("甜蜜女友+", "アマカノ＋"), ("海豹社软件", "あざらしそふと")):
+            tag = "brand" if old == "海豹社软件" else "title"
+            data = data.replace(f"<{tag}>{old}</{tag}>".encode("gbk"),
+                                f"<{tag}>{new}</{tag}>".encode("cp932"))
     active = re.sub(rb"<!--.*?-->", b"", data, flags=re.S)
     paths = re.findall(rb"<save>.*?</save>", active, re.S)
     if paths == [LOCAL_SAVE]:
@@ -148,6 +161,8 @@ def check(game, *, full=False):
         raise ValueError("缺少 Locale Emulator 或配套 DLL")
     if not exe.is_file() or not (root / "runtime.json").is_file():
         raise ValueError("尚未准备独立日文副本")
+    if gid == SUMMER and exe.stat().st_size == 26207256 and digest(exe) == UNSUPPORTED_SUMMER_SHA256:
+        raise ValueError(SUMMER_NOTICE)
     required = ("Gameexe.dat",) if gid == SUMMER else REQUIRED
     if (not all((root / name).is_file() for name in required)
             or not exe.with_suffix(".exe.le.config").is_file()):

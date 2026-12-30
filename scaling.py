@@ -112,8 +112,6 @@ def settings(config):
         modes.append(dict(name=MODE,effects=[
             dict(name=r"CuNNy2\CuNNy-fast-NVL"),
             dict(name="Lanczos",scalingType=1,scale={"x":1.0,"y":1.0})]))
-    config["shortcuts"].update(scale=3137,toolbar=3140)
-    config.update(showNotifyIcon=True,alwaysRunAsAdmin=False)
     return config
 
 
@@ -176,6 +174,47 @@ def _send_alt_enter():
     u.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
 
 
+def authorization_dialog(pid):
+    """Some launch helpers report the licence dialog as a ready game window."""
+    for hwnd, _ in windows(pid):
+        cls, title = c.create_unicode_buffer(128), c.create_unicode_buffer(256)
+        u.GetClassNameW(hwnd, cls, len(cls))
+        u.GetWindowTextW(hwnd, title, len(title))
+        if cls.value == "#32770" and title.value.casefold() == "sdwrap":
+            return hwnd
+
+
+def reveal_game(pid, target):
+    """LE can create the first mode selector with SW_HIDE. Restore only this PID."""
+    if path_for(pid) != target:
+        return
+    blocker = authorization_dialog(pid)
+    if blocker:
+        u.ShowWindowAsync(blocker, 5)
+        return blocker
+    dialogs = []
+    for hwnd, _ in windows(pid):
+        cls = c.create_unicode_buffer(128)
+        title = c.create_unicode_buffer(256)
+        u.GetClassNameW(hwnd, cls, len(cls))
+        u.GetWindowTextW(hwnd, title, len(title))
+        if not title.value or cls.value.casefold() == "sdwrap":
+            continue
+        if u.IsWindowVisible(hwnd) and cls.value not in ("IME", "MSCTFIME UI"):
+            return hwnd
+        if cls.value not in ("IME", "MSCTFIME UI") and title.value != "kcMenuWindow":
+            box = w.RECT()
+            if u.GetClientRect(hwnd, c.byref(box)) and box.right >= 600 and box.bottom >= 350:
+                if pid_for(hwnd) == pid:
+                    u.ShowWindowAsync(hwnd, 5)
+                    return hwnd
+        if cls.value == "#32770":
+            dialogs.append(hwnd)
+    if len(dialogs) == 1 and pid_for(dialogs[0]) == pid:
+        u.ShowWindowAsync(dialogs[0], 5)
+        return dialogs[0]
+
+
 def candidate(root, allow_fullscreen=False, *, target=None, game_pid=None):
     # Prefer the largest eligible client. Never match the launcher, LE or an
     # unrelated copy by basename; an authenticated PID also pins the exact image.
@@ -203,7 +242,7 @@ def measure(h, pid, path, root, allow_fullscreen):
     if not path or not _under_root(path, root) or path.name.lower() in EXCLUDE:
         return
     cls=c.create_unicode_buffer(256)
-    if not u.GetClassNameW(h,cls,256) or cls.value in ("#32770","ConsoleWindowClass"):
+    if not u.GetClassNameW(h,cls,256) or cls.value.casefold() in ("#32770","consolewindowclass","sdwrap"):
         return
     box=w.RECT()
     info=Monitor()
@@ -292,7 +331,8 @@ def start(game,preset):
         return " · 超分正在服务其他游戏"
     BUSY.set()
     pid = game.get("game_pid")
-    target = game.get("resolved_target") if game.get("launched_variant")=="ja" or pid else None
+    exact = game.get("launched_variant") == "ja" or pid or game.get("use_locale_emulator")
+    target = game.get("resolved_target") if exact else None
     threading.Thread(target=watch,args=(root.resolve(),preset,Path(target) if target else None,pid),
                      daemon=False).start()
     return " · 等待窗口化游戏"

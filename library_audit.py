@@ -24,7 +24,7 @@ def audit(game, root):
     g = server.enrich_game(game)
     gid = game["id"]
     work = Path(game["workdir"])
-    if not work.is_absolute() or not work.is_dir() or not g["ready"]:
+    if not work.is_absolute() or not work.is_dir():
         raise ValueError("游戏路径或启动程序不存在")
     target = game["launch_target"]
     if game["launch_type"] == "steam":
@@ -35,6 +35,8 @@ def audit(game, root):
             raise ValueError("Steam 实际目录不匹配")
     elif not Path(target).is_file() or Path(target).parent != work:
         raise ValueError("启动文件与工作目录不匹配")
+    if not g["ready"] and g["ready_label"] != original_jp.SUMMER_NOTICE:
+        raise ValueError(g["ready_label"])
     if game.get("use_locale_emulator") and not server.uses_locale_emulator(game):
         raise ValueError("该启动类型不支持转区")
     if game.get("save_dir"):
@@ -43,6 +45,8 @@ def audit(game, root):
         original_jp.check(game, full=True)
     return dict(id=gid, cover=artwork(root, game["cover"]), hero=artwork(root, game["hero"]),
                 target=target, workdir=str(work), save_dir=game.get("save_dir") or None,
+                blocked=None if g["ready"] else g["ready_label"],
+                notice=g["japanese_launch"].get("notice"),
                 locale=server.uses_locale_emulator(game), native=server.native_bilingual(game),
                 japanese=g["japanese_launch"]["ready"], resolved=g.get("resolved_target"))
 

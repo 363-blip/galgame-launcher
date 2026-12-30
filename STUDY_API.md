@@ -116,18 +116,18 @@ POST 请求上限 64 KiB，只接受 game_id 和非空 config。按字段合并�
 - 省略 variant 或传 `default` 时适用。exe 与 folder_auto 先解析实际 EXE，再通过 `E:\Galgame\Tools\LocaleEmulator\LEProc.exe -run "<完整 EXE 路径>"` 启动，launch_args 使用字符串数组。程序缺失时列表显示未就绪，启动返回 HTTP 200、`ok:false`、含 LEProc.exe 路径的 message 和 `game:null`，不回退直启。
 - [LEProc 的 -run 规则](https://github.com/xupefei/Locale-Emulator/blob/master/LEProc/Program.cs)要求 EXE 旁存在独立配置。仅在实际转区启动时，若缺少 `Game.exe.le.config`，启动器以独占新建方式写入日区配置（ja-JP）。无法创建则返回失败。已有配置保持不变，其地区与非空 Parameter 优先。关闭转区不删除配置。
 - `ok:true` 代表已提交启动请求。Magpie 跟踪实际 EXE 所在目录。计时和自动备份等待对应游戏窗口与进程退出，忽略启动前已有窗口的进程。60 秒未匹配到窗口则释放运行锁并跳过计时和备份。普通转区使用原游戏 ID 和已配置的 save_dir，沿用原备份条件。
-- 通用转区不提供原文资源，不改变 `japanese_launch.ready` 或启用 MeguLit 联动。`variant:"ja"` 仍专用于已配置的独立日文副本，只调用一次 LE。
+- 通用转区不提供原文资源，不改变 `japanese_launch.ready` 或启用 MeguLit 联动。`variant:"ja"` 仍专用于已配置的独立日文副本，选择联动时由 MeguLit 管理转区，未联动时由启动器调用 LE。
 
 ## 甜蜜女友双启动
 
 - `GET /api/games` 每个游戏增加 `japanese_launch`。禁用时返回 `{"ready":false,"reason":"…"}`。可用时附带 `exe` 文件名、独立 `save_dir`、`study_preset`。ready 表示静态条件满足，启动前还会核对清单、程序摘要、存档位置以及日区配置。
 - `POST /api/launch` 示例 `{"id":"amakano_ss","variant":"ja","scaling":"lite","auto_backup":true}`。省略 variant 或传 `default` 保留原启动流程。仅 `ja` 使用独立日文副本，不继承中文参数。未知版本、缺件、重复启动均返回 `{"ok":false,"message":"…","game":null}`，不回退中文。成功表示启动请求已提交，`game.launched_variant` 和 `game.resolved_target` 说明实际入口。原条目的 workdir、launch_target、save_dir 保持不变。
-- `scaling` 仍可用 lite、simple、quality。Magpie 仅跟踪独立目录。计时与自动备份等待日文 EXE 的窗口及进程退出，60 秒内没发现窗口则跳过。两版共用运行锁，日文快照单独保存在 `backups/saves/<id>_ja`，中文存档恢复接口不读取它。
+- `scaling` 仍可用 lite、simple、quality。Magpie 仅跟踪独立目录。计时与自动备份等待日文 EXE 的窗口及进程退出，普通 LE 启动在 60 秒内没发现窗口则跳过，联动时等待已校验 PID 的进程句柄。两版共用运行锁，日文快照单独保存在 `backups/saves/<id>_ja`，中文存档恢复接口不读取它。
 - 如用户选择剪贴板预设，向 `POST /api/study/config` 传 `{"game_id":"amakano_ss","config":{"mode":"pairs","jp_key":"J","zh_key":"C","source":"clipboard","clipboard_lang":"ja"}}`，再重启学习助手。此 config 即 study_preset。共用同一游戏学习配置，启动不会自动改写。自定义 processes 须包含日文 exe。J/C 为预设字段，pairs 模式下用 Alt+F6 切换已确认的本地对照，不向游戏发送语言键。需自行配置文本源输出到剪贴板，切回中文可改回 OCR 或 zh。
 
 ### 本地准备与移除
 
-在 Launcher 目录执行 `python original_jp.py amakano_1_plus amakano_ss amakano_ss_plus amakano_2_plus`，仅对尚未准备的 ID 执行。工具将筛选的资源复制到 `E:\Galgame\Tools\OriginalJP\<id>`，不复制存档、汉化更新、翻译代理 DLL 或破解程序。仅检查 KIF 公开头。副本采用本地 save 目录和 [LE 独立配置](https://github.com/xupefei/Locale-Emulator/blob/master/LEProc/Program.cs)，由 LEProc.exe -run 调用。拒绝覆盖已有副本。要停用时关闭游戏后将副本连同 save 整体归档到别处。1 PE 缺原文脚本，2 缺独立 cs2.exe，不能以 BootMenu 或汉化程序替代。
+在 Launcher 目录执行 `python original_jp.py amakano_1_plus amakano_ss amakano_ss_plus`，仅对尚未准备的 ID 执行。工具将筛选的资源复制到 `E:\Galgame\Tools\OriginalJP\<id>`，不复制存档、汉化更新、翻译代理 DLL 或破解程序。仅检查 KIF 公开头。副本采用本地 save 目录和 [LE 独立配置](https://github.com/xupefei/Locale-Emulator/blob/master/LEProc/Program.cs)，由 LEProc.exe -run 调用。拒绝覆盖已有副本。要停用时关闭游戏后将副本连同 save 整体归档到别处。1 PE 缺原文脚本，2 缺独立 cs2.exe，不能以 BootMenu 或汉化程序替代。
 
 ## MeguLit 快捷启动与联动
 
@@ -137,6 +137,20 @@ POST 请求上限 64 KiB，只接受 game_id 和非空 config。按字段合并�
 | `GET /api/games` | 每项新增 `has_native_bilingual`（true / false / null 未核实）、`needs_external_study_tool` 和 `megulit_available`。仅已确认没有内置或补丁切换的非 PSP 游戏标记为需要外部工具。 |
 | `POST /api/add_game`、`POST /api/update_game` | 用 `native_bilingual` 标记已确认的官方或补丁能力，详见通用本地启动配置。学习配置中的 mode 不改变此能力。 |
 | `POST /api/tools/megulit` | 只接受 `{}`，固定调用 `E:\Galgame\Tools\MeguLit\MeguLit.exe`，以所在目录为 cwd。返回 `{"ok":true,"message":"…"}`。已运行时复用，缺失或启动失败时 ok 为 false。传路径或参数返回 HTTP 400。 |
-| `POST /api/launch` | `{"id":"amakano_ss","variant":"ja","with_megulit":true}`。可选布尔值，默认 false。只有日文入口可用且需要外部工具时可启用。先检查游戏，再打开或复用工具，最后请求 LE。工具缺失或失败时不启动游戏，LE 启动失败时保留已开的工具。 |
+| `POST /api/launch` | `{"id":"amakano_ss","variant":"ja","with_megulit":true,"scaling":"quality","auto_backup":true}`。沿用现有字段。学习入口只接受日文版且 `needs_external_study_tool=true`。成功时 `game` 新增 `game_pid`、`megulit_game_id`，可用来核实绑定目标。 |
+| `GET /api/tools/megulit/status` | 已连接时返回 `{"ok":true,"reader":{"phase":"ready","ready":true,"pid":123,"bound":true,"attached":"game-…","permission":false,"overlay":"123456"}}`。未连接时 `ok=false` 并有 `message`。 |
 
-前端可按 `needs_external_study_tool && megulit_available` 显示快捷入口，日文联动再检查 `japanese_launch.ready`。快捷启动不代选 Hook、不自动写剪贴板或切换语言。
+### 给前端的状态判断
+
+- 入口读取 `japanese_launch.ready`。不可用时显示 `reason`，可用时若有 `notice`，应提示授权要求。2+ 固定使用独立解压的 `amakano_2_plus_jp` 目录，旧副本不再回退。夏日口袋 RB 日文版缺合规运行环境时，普通和学习入口均返回原因。
+- 单击学习启动后等待响应，冷启动可能需要数十秒。失败时显示 `message`，不要二次发送普通启动。服务端已识别的 SdWrap 授权窗口不计游玩、不触发超分。静态就绪不代表正版授权已通过。
+- 返回成功后可每秒获取一次阅读状态，直到 `reader.pid === game.game_pid`、`reader.ready`、`reader.bound` 和 `reader.attached === game.megulit_game_id` 同时成立。此时可显示“阅读层已挂钩”。`permission` 表示存在权限提示，`overlay` 是窗口句柄字符串。挂钩状态不能证明已有正文或译文。
+- `scaling` 仅接受现有预设，学习联动优先窗口化缩放，保留现有用户配置。自动备份须传 `auto_backup:true`，退出后看游戏条目的 `backup_status`。
+
+### 本机实现及边界
+
+MeguLit 1.4.48 的桌面宿主通过内置 Node 运行 `services/server.cjs`。启动器为自己启动的实例临时使用普通权限选项和进程级预加载，复用桌面的 Runtime 及服务分发。以一次性令牌核验回环连接后立即关闭监听端口，不对前端暴露任意脚本或路径。不会改写 MeguLit 安装源码。用户另行打开的实例没有该通道，需先关闭一次。版本升级后应重新验证内部接口。
+
+联动按路径查库，缺失才调用 `save_game`，为该日文条目启用日区，执行 `launch_prepare`、请求阅读窗口、`launch`。不同版本的合并、重定向或替代启动器会被拒绝。桌面实例可跨游戏复用，服务正常结束时关闭空闲的自有实例。阅读语言按日文、中文排列。实际翻译依赖本机的翻译源与游戏捕获。
+
+`python library_audit.py` 只读核对游戏清单，逐条报告图片尺寸、路径、转区、双语能力、未配置的存档及运行限制。图片解码需要 Pillow。`games.json`、存档、运行时及本机审计结果均不纳入 Git。
