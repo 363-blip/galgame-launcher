@@ -6,14 +6,19 @@ function playTime(g) {
   if (!g.seconds) return "暂无记录";
   return g.seconds < 60 ? "不足 1 分钟" : duration(g.seconds);
 }
-function showPanel(id){ $(id).classList.add("open"); }
-function showStats(){
+function showPanel(id){
+  $(id).classList.add("open");
+  if (id === "settings") loadToolsConfig();
+}
+async function showStats(){
   const games = allGames.slice().sort((a,b)=>(b.seconds||0)-(a.seconds||0));
-  $("summary").innerHTML = `<h3>${duration(games.reduce((n,g)=>n+(g.seconds||0),0))}</h3>
+  $("summary").innerHTML = `<div id="vocabGrowthBox" class="vocab-growth-box"><div class="study-sub">正在读取 MeguLit 日语生词成长数据...</div></div>
+  <h3>${duration(games.reduce((n,g)=>n+(g.seconds||0),0))}</h3>
   <p>在玩 ${games.filter(g=>g.status==="在玩").length} 部　·　已通关 ${games.filter(g=>g.status==="已通关").length} 部</p>
-  <p>时长从 2.0 起按本地启动进程退出时结算。</p>`+
+  <p>时长按本地及 MeguLit 联动进程退出时自动结算。</p>`+
   games.filter(g=>g.play_count && g.launch_type!=="steam").map(g=>`<label>${escapeHtml(g.title)}<span>${playTime(g)}</span></label>`).join("");
   showPanel("stats");
+  loadStudyProgressIntoStats();
 }
 function directory(id,save){
   const g=allGames.find(x=>x.id===id);
@@ -386,8 +391,8 @@ function renderSpotlight(g) {
         <button class="btn btn-primary btn-start-big" onclick="launchGame('${g.id}')">
           ${g.ready ? (g.last_played ? "▶  继续游玩" : "▶  启动游戏") : "📂 打开目录"}
         </button>
-        ${g.japanese_launch?.ready ? `<button class="btn btn-jp" onclick="launchGameVariant('${g.id}','ja',${Boolean(g.needs_external_study_tool && g.megulit_available)},event)" title="${g.needs_external_study_tool && g.megulit_available ? "以 Locale Emulator 日区启动原版日文并联动 MeguLit" : "以 Locale Emulator 日区启动原版日文"}">${g.needs_external_study_tool && g.megulit_available ? "🇯🇵 日文 + MeguLit" : "🇯🇵 原版日文"}</button>` : ""}
-        ${g.needs_external_study_tool && g.megulit_available ? `<button class="btn btn-megulit" onclick="openMeguLit(event)" title="无官方中日切换游戏快捷打开 MeguLit（LunaHook 注音/查词/翻译）">📖 MeguLit</button>` : ""}
+        ${g.japanese_launch?.ready ? `<button class="btn btn-jp" onclick="launchGameVariant('${g.id}','ja',${Boolean(g.needs_external_study_tool && g.megulit_available)},event)" title="${g.needs_external_study_tool && g.megulit_available ? "单一入口直拉 MeguLit 翻译阅读层 + 全屏超分" : "以 Locale Emulator 日区启动原版日文"}">${g.needs_external_study_tool && g.megulit_available ? "🇯🇵 日文 + MeguLit" : "🇯🇵 原版日文"}</button>` : (g.launch_type !== "ppsspp" && g.megulit_available && (g.megulit_game_id || g.needs_external_study_tool) ? `<button class="btn btn-jp" onclick="launchGameVariant('${g.id}','default',true,event)" title="单一入口委托 MeguLit 启动翻译阅读层 + Magpie 启动全屏超分">✨ MeguLit 翻译+超分</button>` : "")}
+        ${g.needs_external_study_tool && g.megulit_available ? `<button class="btn btn-megulit" onclick="openMeguLit(event)" title="单独打开 MeguLit 主窗口">📖 MeguLit</button>` : ""}
         <button class="btn" onclick="directory('${g.id}',false)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z M3 10h18"/></svg>游戏目录</button>
         <button class="btn" onclick="directory('${g.id}',true)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h13l3 3v13H4Z M8 4v6h8V4 M8 20v-6h8v6"/></svg>存档目录</button>
         <button class="btn" onclick="openDetail('${g.id}')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>查看详情</button>
@@ -508,6 +513,11 @@ function renderGrid() {
   if (!list.length) {
     grid.innerHTML = "";
     empty.style.display = "block";
+    const isColdEmpty = allGames.length === 0;
+    const emptyText = $("emptyStateText");
+    const emptyAct = $("emptyStateActions");
+    if (emptyText) emptyText.textContent = isColdEmpty ? "书架还是空的！一键同步 MeguLit 游戏库或扫盘导入吧~" : "没有找到匹配的 Galgame，换个关键词试试吧~";
+    if (emptyAct) emptyAct.style.display = isColdEmpty ? "flex" : "none";
     return;
   }
   empty.style.display = "none";
@@ -544,7 +554,7 @@ function renderGrid() {
           ${g.launch_type==="steam" ? "" : `<span class="mini-time">累计游玩 · ${playTime(g)}</span>`}
           <div class="quick-play-row">
             <button class="quick-play" onclick="launchGame('${g.id}', event)">${g.running ? "运行中" : g.ready ? "▶ 启动" : "📂 打开目录"}</button>
-            ${g.japanese_launch?.ready ? `<button class="quick-play quick-play-jp" onclick="launchGameVariant('${g.id}','ja',${Boolean(g.needs_external_study_tool && g.megulit_available)},event)" title="${g.needs_external_study_tool && g.megulit_available ? "原版日文 + 联动 MeguLit" : "原版日文启动"}">🇯🇵 日文</button>` : ""}
+            ${g.japanese_launch?.ready ? `<button class="quick-play quick-play-jp" onclick="launchGameVariant('${g.id}','ja',${Boolean(g.needs_external_study_tool && g.megulit_available)},event)" title="${g.needs_external_study_tool && g.megulit_available ? "单一入口：原版日文 + MeguLit + 全屏超分" : "原版日文启动"}">🇯🇵 日文</button>` : (g.launch_type !== "ppsspp" && g.megulit_available && (g.megulit_game_id || g.needs_external_study_tool) ? `<button class="quick-play quick-play-jp" onclick="launchGameVariant('${g.id}','default',true,event)" title="单一入口：MeguLit 翻译阅读层 + Magpie 启动全屏超分">✨ 翻译</button>` : "")}
           </div>
         </div>
         <div class="card-badges">
@@ -668,6 +678,8 @@ function openDetail(id) {
           <span class="badge">${escapeHtml(g.series)}</span>
           <span class="badge ${g.ready ? "pc" : "warn"}">${escapeHtml(g.ready_label)}</span>
           ${g.japanese_launch?.ready ? `<span class="badge jp-badge">日文双启动</span>` : ""}
+          ${g.megulit_game_id ? `<span class="badge jp-badge">已关联 MeguLit</span>` : ""}
+          ${g.scaling_mode && g.scaling_mode !== "inherit" ? `<span class="badge">超分:${escapeHtml(g.scaling_mode)}</span>` : ""}
         </div>
 
         ${g.study_hint ? '<div class="study-info"><button class="btn btn-sm" onclick="openStudy()">中日学习</button><span>'+escapeHtml(g.study_hint)+'</span></div>' : ""}
@@ -675,9 +687,10 @@ function openDetail(id) {
           <button class="btn btn-primary btn-launch" onclick="launchGame('${g.id}')">
             ${g.ready ? "▶ 启动游戏" : "📂 打开目录"}
           </button>
-          ${g.japanese_launch?.ready && g.needs_external_study_tool && g.megulit_available ? `<button class="btn btn-jp" onclick="launchGameVariant('${g.id}','ja',true,event)" title="通过 Locale Emulator 日区启动原版日文并同时打开 MeguLit">🇯🇵 日文 + MeguLit</button>` : ""}
+          ${g.japanese_launch?.ready && g.needs_external_study_tool && g.megulit_available ? `<button class="btn btn-jp" onclick="launchGameVariant('${g.id}','ja',true,event)" title="单一入口：通过 MeguLit 拉起原版日文 + 注音翻译 + 启动全屏超分">🇯🇵 日文 + MeguLit</button>` : ""}
           ${g.japanese_launch?.ready ? `<button class="btn btn-jp-subtle" onclick="launchGameVariant('${g.id}','ja',false,event)" title="通过 Locale Emulator 日区启动独立原版日文副本">${g.needs_external_study_tool && g.megulit_available ? "🇯🇵 仅原版日文" : "🇯🇵 原版日文启动"}</button>` : ""}
-          ${g.needs_external_study_tool && g.megulit_available ? `<button class="btn btn-megulit" onclick="openMeguLit(event)" title="无官方中日切换游戏快捷打开 MeguLit">📖 快捷打开 MeguLit</button>` : ""}
+          ${!g.japanese_launch?.ready && g.launch_type !== "ppsspp" && g.megulit_available ? `<button class="btn btn-jp" onclick="launchGameVariant('${g.id}','default',true,event)" title="单一入口：委托 MeguLit 启动阅读翻译层并自动套 Magpie 启动全屏超分">✨ MeguLit 翻译+全屏超分</button>` : ""}
+          ${g.needs_external_study_tool && g.megulit_available ? `<button class="btn btn-megulit" onclick="openMeguLit(event)" title="单独打开 MeguLit 主窗口">📖 打开 MeguLit</button>` : ""}
           <button class="btn" onclick="directory('${g.id}',false)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z M3 10h18"/></svg>游戏目录</button>
           <button class="btn" onclick="directory('${g.id}',true)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h13l3 3v13H4Z M8 4v6h8V4 M8 20v-6h8v6"/></svg>存档目录</button>
         </div>
@@ -765,8 +778,8 @@ function onLaunchTypeChange() {
     targetInput.placeholder = "例如：1144400";
     btn.style.display = "none";
   } else if (lt === "ppsspp") {
-    lbl.textContent = "PPSSPP 模拟器路径";
-    if (!targetInput.value) targetInput.value = "E:\\xiaoji\\Emulator\\PSP\\PPSSPPWindows\\PPSSPPWindows.exe";
+    lbl.textContent = "PPSSPP 模拟器路径（留空自动探测便携/已装目录）";
+    targetInput.placeholder = "可留空，自动探测 PPSSPPWindows64.exe";
     btn.style.display = "inline-flex";
   } else if (lt === "folder_auto") {
     lbl.textContent = "首选启动文件（选填，留空则自动扫描游戏目录内的 .exe）";
@@ -795,6 +808,8 @@ function openAddModal(prefill = null) {
   document.getElementById("f_cover").value = "";
   document.getElementById("f_native_bilingual").value = "auto";
   document.getElementById("f_use_le").value = "false";
+  document.getElementById("f_scaling_mode").value = "inherit";
+  document.getElementById("f_megulit_game_id").value = prefill?.megulit_game_id || "";
   document.getElementById("f_notes").value = "";
   document.getElementById("vndbQuery").value = prefill?.title || "";
   document.getElementById("vndbResults").innerHTML = "";
@@ -821,6 +836,8 @@ function openEditModal(id, focusVndb = false) {
   document.getElementById("f_cover").value = g.cover || "";
   document.getElementById("f_native_bilingual").value = g.native_bilingual === true ? "true" : (g.native_bilingual === false ? "false" : "auto");
   document.getElementById("f_use_le").value = g.use_locale_emulator ? "true" : "false";
+  document.getElementById("f_scaling_mode").value = g.scaling_mode || "inherit";
+  document.getElementById("f_megulit_game_id").value = g.megulit_game_id || "";
   document.getElementById("f_notes").value = g.notes || "";
   document.getElementById("vndbQuery").value = g.subtitle || g.title || "";
   document.getElementById("vndbResults").innerHTML = "";
@@ -917,6 +934,8 @@ async function submitGameForm() {
     save_dir: document.getElementById("f_savedir").value.trim(),
     native_bilingual: document.getElementById("f_native_bilingual").value === "true" ? true : (document.getElementById("f_native_bilingual").value === "false" ? false : null),
     use_locale_emulator: document.getElementById("f_use_le").value === "true",
+    scaling_mode: document.getElementById("f_scaling_mode").value || "inherit",
+    megulit_game_id: document.getElementById("f_megulit_game_id").value.trim() || null,
     notes: document.getElementById("f_notes").value.trim(),
   };
   if (!payload.title) return toast("请输入游戏名称");
@@ -951,51 +970,248 @@ async function submitGameForm() {
   }
 }
 
+let scanState = { source: "auto", dir: "", rescan: false, candidates: [] };
+
 async function openScanModal() {
   document.getElementById("scanModal").classList.add("open");
-  await loadGames(); // Also immediately refresh readiness of existing games
-  await runScan("");
+  await loadGames();
+  await runSmartScan("auto", false, "");
 }
 
 async function pickAndScanDir() {
   const res = await api("/api/pick_file", { mode: "dir" });
   if (res.ok && res.path) {
-    await runScan(res.path);
+    await runSmartScan("native", false, res.path);
   }
 }
 
-async function runScan(customDir) {
+async function runSmartScan(source = "auto", rescan = false, customDir = "") {
   const box = document.getElementById("scanResults");
   const sub = document.getElementById("scanSubtitle");
-  box.innerHTML = `<div style="color:var(--text-dim);font-size:13px;">正在极速扫描 ${escapeHtml(customDir || "E:\\Galgame")} ...</div>`;
+  const warn = document.getElementById("scanWarning");
+  const bar = document.getElementById("scanBatchBar");
+  warn.style.display = "none";
+  bar.style.display = "none";
+  box.innerHTML = `<div style="color:var(--text-dim);font-size:13px;">正在${source === "megulit" ? (rescan ? "调用 MeguLit 深度扫盘" : "读取 MeguLit 游戏库") : (customDir ? "扫描 " + escapeHtml(customDir) : "自动扫描游戏库")} ...</div>`;
   try {
-    const url = customDir ? `/api/scan_new?dir=${encodeURIComponent(customDir)}` : "/api/scan_new";
-    const res = await api(url);
+    const qs = new URLSearchParams({ source, rescan: rescan ? "true" : "false" });
+    if (customDir) qs.set("dir", customDir);
+    const res = await api(`/api/scan_megulit?${qs.toString()}`);
     if (!res.ok) {
       box.innerHTML = `<div style="color:#ff8e9e;font-size:13px;">${escapeHtml(res.message || "扫描失败")}</div>`;
       return;
     }
     const list = res.candidates || [];
-    sub.textContent = `已扫描 ${res.root}（耗时 ${res.elapsed_ms ?? 0} ms，发现 ${list.length} 个未收录游戏）`;
+    scanState = { source: res.source || source, dir: customDir, rescan: Boolean(rescan), candidates: list };
+    const srcLabel = res.source === "megulit" ? "MeguLit 游戏库" : "本地目录 & Steam 扫描";
+    sub.textContent = `来源：${srcLabel}（共发现 ${list.length} 项候选）`;
+    if (res.warning) {
+      warn.textContent = "提示：" + res.warning;
+      warn.style.display = "block";
+    }
     if (!list.length) {
-      box.innerHTML = `<div style="padding:26px;text-align:center;color:var(--text-dim);">当前目录内可启动的游戏均已收录！<br/><span style="font-size:12px;">也可以点右上角「📂 扫描其他目录...」扫 D / F 盘或其他文件夹。</span></div>`;
+      box.innerHTML = `<div style="padding:26px;text-align:center;color:var(--text-dim);">当前来源下暂无可导入或可补绑的新候选。<br/><span style="font-size:12px;">可点上方「🔄 MeguLit 深度扫盘」或「📂 选目录扫描...」扫描其他盘符。</span></div>`;
       return;
     }
-    box.innerHTML = list.map((c) => `
-      <div class="scan-item">
-        <div>
-          <strong>${escapeHtml(c.title)}</strong>
-          <div class="spath">${escapeHtml(c.launch_target || c.workdir)}</div>
-        </div>
-        <button class="btn btn-sm btn-primary" onclick='importScanned(${JSON.stringify(c).replace(/'/g, "&#39;")})'>一键导入</button>
-      </div>
-    `).join("");
+    box.innerHTML = list.map((c, idx) => {
+      const canBind = c.already_added && c.game_id && c.megulit_game_id && !c.conflict && c.available;
+      const canAdd = !c.already_added && !c.conflict && c.available;
+      const selectable = canAdd || canBind;
+      const tag = c.conflict ? `<span class="badge warn">存在冲突</span>`
+        : !c.available ? `<span class="badge warn">路径不可用</span>`
+        : canBind ? `<span class="badge jp-badge">可补绑 MeguLit</span>`
+        : c.already_added ? `<span class="badge">已收录</span>`
+        : `<span class="badge pc">可导入</span>`;
+      const extra = [c.engine, c.platform, c.source].filter(Boolean).join(" · ");
+      return `
+        <label class="scan-item scan-check-item ${selectable ? "" : "disabled"}">
+          <input type="checkbox" class="scan-cb" data-idx="${idx}" value="${escapeHtml(c.key)}" ${canAdd || canBind ? "checked" : ""} ${selectable ? "" : "disabled"} onchange="updateScanSelectedCount()" />
+          <div style="flex:1;min-width:0;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <strong>${escapeHtml(c.title)}</strong>${tag}
+            </div>
+            <div class="spath">${escapeHtml(c.executable || c.launch_target || c.workdir)}${extra ? "  [" + escapeHtml(extra) + "]" : ""}</div>
+          </div>
+        </label>
+      `;
+    }).join("");
+    bar.style.display = "flex";
+    updateScanSelectedCount();
   } catch (e) {
     box.innerHTML = `<div style="color:#ff8e9e;font-size:13px;">扫描请求异常：${escapeHtml(e.message || String(e))}</div>`;
   }
 }
 
-function importScanned(c) { closeModal("scanModal"); openAddModal(c); }
+function updateScanSelectedCount() {
+  const checked = document.querySelectorAll("#scanResults .scan-cb:checked").length;
+  $("scanSelectedCount").textContent = `已选 ${checked} 项`;
+  $("btnBatchImport").disabled = checked === 0;
+}
+
+function toggleScanSelectAll(on) {
+  document.querySelectorAll("#scanResults .scan-cb:not(:disabled)").forEach(cb => { cb.checked = on; });
+  updateScanSelectedCount();
+}
+
+async function submitScanImport() {
+  const keys = [...document.querySelectorAll("#scanResults .scan-cb:checked")].map(cb => cb.value);
+  if (!keys.length) return toast("请至少勾选一项");
+  const btn = $("btnBatchImport");
+  btn.disabled = true;
+  btn.textContent = "正在导入...";
+  const payload = { source: scanState.source, rescan: scanState.rescan, keys };
+  if (scanState.dir) payload.dir = scanState.dir;
+  const res = await api("/api/import_games", payload);
+  btn.textContent = "✅ 批量导入 / 补绑选中项";
+  if (!res.ok) {
+    btn.disabled = false;
+    return toast(res.message || "批量导入失败", 4000);
+  }
+  const added = (res.added || []).length;
+  const bound = (res.bound || []).length;
+  const skipped = (res.skipped || []).length;
+  toast(`导入完成：新增 ${added} 部 · 补绑 MeguLit ${bound} 部` + (skipped ? ` · 跳过 ${skipped} 项` : ""), 4500);
+  await loadGames();
+  await runSmartScan(scanState.source, false, scanState.dir);
+}
+
+// ===== V4.1 Tools Health, Vocab Growth & Safe NTFS Hardlink Dedupe =====
+const TOOL_ORDER = ["magpie", "megulit", "locale_emulator", "ppsspp"];
+let lastDedupePreviewOk = false;
+
+async function loadToolsConfig() {
+  const box = $("toolsHealthList");
+  if (!box) return;
+  const res = await api("/api/tools/config");
+  if (!res.ok) {
+    box.innerHTML = `<div class="study-sub" style="color:#fda4af;">${escapeHtml(res.message || "工具体检失败")}</div>`;
+    return;
+  }
+  renderToolsHealth(res.tools || {});
+}
+
+async function rescanTools() {
+  const box = $("toolsHealthList");
+  if (box) box.innerHTML = `<div class="study-sub">正在重新扫描本机四个工具...</div>`;
+  const res = await api("/api/tools/rescan", {});
+  if (!res.ok) return toast(res.message || "重扫失败");
+  renderToolsHealth(res.tools || {});
+  toast("已完成四大工具体检！");
+  loadGames();
+}
+
+function renderToolsHealth(tools) {
+  const box = $("toolsHealthList");
+  if (!box) return;
+  box.innerHTML = TOOL_ORDER.map(key => {
+    const t = tools[key] || {};
+    const ok = Boolean(t.available);
+    const dotCls = ok ? "ok" : "missing";
+    const pathText = t.path || t.configured || t.detected_path || "未检测到路径";
+    const dlHtml = !ok && t.download_url
+      ? `<a class="btn btn-sm btn-primary" href="${escapeHtml(t.download_url)}" target="_blank" rel="noopener noreferrer">⬇ 官方下载</a>`
+      : "";
+    const resetHtml = t.configured
+      ? `<button class="btn btn-sm" type="button" onclick="resetToolPath('${key}')">重置自动</button>`
+      : "";
+    return `
+      <div class="tool-health-card">
+        <div class="th-top">
+          <div class="th-name"><span class="th-dot ${dotCls}"></span><strong>${escapeHtml(t.display_name || key)}</strong><span class="badge ${ok ? "pc" : "warn"}">${escapeHtml(t.status_label || (ok ? "可用" : "未找到"))}</span></div>
+          <div class="th-btns">${dlHtml}<button class="btn btn-sm" type="button" onclick="pickToolPath('${key}')">选目录</button>${resetHtml}</div>
+        </div>
+        <div class="th-desc">${escapeHtml(t.description || "")}</div>
+        <div class="th-path" title="${escapeHtml(pathText)}">${escapeHtml(pathText)}</div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function pickToolPath(key) {
+  const pick = await api("/api/pick_file", { mode: "dir" });
+  if (!pick.ok || !pick.path) return;
+  const res = await api("/api/tools/config", { tools: { [key]: pick.path } });
+  if (!res.ok) return toast(res.message || "路径无效", 4000);
+  renderToolsHealth(res.tools || {});
+  toast("工具路径已更新！");
+  loadGames();
+}
+
+async function resetToolPath(key) {
+  const res = await api("/api/tools/config", { tools: { [key]: null } });
+  if (!res.ok) return toast(res.message || "重置失败", 4000);
+  renderToolsHealth(res.tools || {});
+  toast("已恢复自动探测！");
+  loadGames();
+}
+
+function fmtBytes(n) {
+  const num = Number(n || 0);
+  if (num >= 1073741824) return (num / 1073741824).toFixed(2) + " GB";
+  if (num >= 1048576) return (num / 1048576).toFixed(1) + " MB";
+  return Math.round(num / 1024) + " KB";
+}
+
+async function runHardlinkDedupe(preview) {
+  const out = $("dedupeResult");
+  const btn = $("btnDedupeExec");
+  if (!preview) {
+    if (!lastDedupePreviewOk) return toast("请先执行预检");
+    if (!confirm("确认执行安全 NTFS 硬链接去重？\n硬链接后两路径将共享只读媒体文件内容，后续如需单独修改须先拆分为独立副本。请确认游戏已全部关闭。")) return;
+  }
+  out.textContent = preview ? "正在逐文件核验 SHA-256（大目录需数秒）..." : "正在原子替换为 NTFS 硬链接...";
+  btn.disabled = true;
+  const res = await api("/api/tools/dedupe_hardlinks", { preview: Boolean(preview) });
+  if (!res.ok) {
+    out.textContent = "❌ " + (res.message || "操作失败");
+    return toast(res.message || "去重失败", 4500);
+  }
+  if (preview) {
+    const elig = res.eligible_files || 0;
+    const est = fmtBytes(res.estimated_bytes);
+    const nr = res.not_readonly_bytes || 0;
+    lastDedupePreviewOk = elig > 0;
+    btn.disabled = !lastDedupePreviewOk;
+    out.innerHTML = `预检完成：可安全硬链接 <b>${elig}</b> 个文件，预计释放 <b>${est}</b>` +
+      (nr > 0 ? `<br/><span style="color:#fcd34d;">另有 ${fmtBytes(nr)} 哈希一致媒体包因未设 Windows 只读属性已保守跳过（零改动原属性）。</span>` : "");
+  } else {
+    lastDedupePreviewOk = false;
+    out.innerHTML = `✅ 已完成去重：成功硬链接 <b>${res.linked_files || 0}</b> 个文件，实际释放 <b>${fmtBytes(res.released_bytes)}</b>。`;
+    toast(`硬链接去重完成，释放 ${fmtBytes(res.released_bytes)}`);
+  }
+}
+
+async function loadStudyProgressIntoStats() {
+  const box = $("vocabGrowthBox");
+  if (!box) return;
+  const res = await api("/api/study/progress");
+  if (!res.ok) {
+    box.innerHTML = `<div class="study-sub">暂未能读取 MeguLit 生词统计</div>`;
+    return;
+  }
+  if (!res.available) {
+    const tip = res.reason === "empty" ? "MeguLit 词本目前还是空的，进游戏点词收藏就会自动在这里记录成长曲线！"
+      : res.reason === "missing" ? "未检测到 MeguLit 词本（安装并玩过日文游戏后自动显示成长统计）"
+      : "MeguLit 词本暂不可读，稍后刷新重试";
+    box.innerHTML = `<div class="vg-head"><strong>📚 日语生词成长</strong><span class="badge">累计 0 词</span></div><div class="study-sub">${escapeHtml(tip)}</div>`;
+    return;
+  }
+  const days = res.last_7_days || [];
+  const maxC = Math.max(1, ...days.map(d => d.count || 0));
+  const bars = days.map(d => {
+    const h = Math.max(6, Math.round(((d.count || 0) / maxC) * 42));
+    return `<div class="vg-bar-col" title="${escapeHtml(d.date)}: ${d.count} 词"><div class="vg-bar" style="height:${h}px"></div><span>${escapeHtml((d.date || "").slice(5))}</span></div>`;
+  }).join("");
+  const byGame = (res.by_game || []).slice(0, 6).map(x => `<span class="badge">${escapeHtml(x.title)} · ${x.word_count}词</span>`).join(" ");
+  box.innerHTML = `
+    <div class="vg-head">
+      <strong>📚 边玩边学 · 日语成长</strong>
+      <div style="display:flex;gap:6px;"><span class="badge pc">累计 ${res.total_words} 词</span><span class="badge jp-badge">今日 +${res.today_words}</span></div>
+    </div>
+    <div class="vg-chart">${bars}</div>
+    ${byGame ? `<div class="vg-games">${byGame}</div>` : ""}
+  `;
+}
 
 document.getElementById("searchInput").addEventListener("input", renderGrid);
 document.getElementById("statusFilter").addEventListener("change", renderGrid);

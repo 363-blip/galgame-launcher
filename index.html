@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Galgame 启动器</title>
+  <title>Galgame 启动器 4.1</title>
   <link rel="icon" href="/icon_custom_q.ico" />
   <link rel="stylesheet" href="/style.css">
 </head>
@@ -19,7 +19,7 @@
       <div class="brand">
         <div class="brand-logo"><img src="/icon_custom_q.ico" alt="icon" /></div>
         <div class="brand-text">
-          <h1>Galgame 启动器 <small>3.0</small></h1>
+          <h1>Galgame 启动器 <small>4.1</small></h1>
           <div class="en-sub" id="headerStats">VISUAL NOVEL ARCHIVE</div>
         </div>
       </div>
@@ -82,8 +82,25 @@
       <p>《千恋＊万花》按 J 看日文，按 Alt + F8 读取，悬停查词。保持同一句按 C 看中文，再按 Alt + F7 读取。Alt + F9 收藏。助手中点击「对照库」确认或导入原句。Alt + F6 切换已配对的日文、中文和双语。未配对时可选中中文查词。</p>
       <label>本地游戏退出后备份专用存档 <input id="autoBackup" type="checkbox"></label>
       <p>每款保留最近 5 份自动备份。Steam、共享目录及安装目录不参与自动备份。游戏库每次写入前保留旧版，最多 30 份。</p>
+      <div class="v4-settings-section">
+        <div class="v4-sec-head">
+          <strong>🧰 四大工具一键体检（开源跨盘便携）</strong>
+          <button class="btn btn-sm" type="button" onclick="rescanTools()">🔄 一键重扫</button>
+        </div>
+        <div id="toolsHealthList" class="tools-health-list"><div class="study-sub">正在检测本机工具...</div></div>
+      </div>
+      <div class="v4-settings-section">
+        <div class="v4-sec-head">
+          <strong>💾 OriginalJP 安全 NTFS 硬链接去重</strong>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-sm" type="button" onclick="runHardlinkDedupe(true)">🔍 预检省空间</button>
+            <button class="btn btn-sm btn-primary" id="btnDedupeExec" type="button" disabled onclick="runHardlinkDedupe(false)">⚡ 执行去重</button>
+          </div>
+        </div>
+        <div id="dedupeResult" class="study-sub">先点击「预检省空间」核对 SHA-256，仅共享一致的只读大资源（存档与程序完全独立）。</div>
+      </div>
       </div></div>
-    <div class="modal-backdrop" id="stats" onclick="if(event.target===this)closeModal(this.id)"><div class="modal panel"><button class="modal-close" onclick="closeModal('stats')">×</button><h2>游玩统计</h2><div id="summary"></div></div></div>
+    <div class="modal-backdrop" id="stats" onclick="if(event.target===this)closeModal(this.id)"><div class="modal panel" style="max-width:620px;"><button class="modal-close" onclick="closeModal('stats')">×</button><h2>游玩与日语成长统计</h2><div id="summary"></div></div></div>
 
     <main class="main">
       <!-- Anime Spotlight Hero Banner -->
@@ -100,7 +117,11 @@
       <div id="gameGrid" class="grid"></div>
       <div id="emptyState" class="empty" style="display:none;">
         <div style="font-size:40px;margin-bottom:10px;">🎴</div>
-        <div>没有找到匹配的 Galgame，换个关键词试试吧~</div>
+        <div id="emptyStateText">没有找到匹配的 Galgame，换个关键词试试吧~</div>
+        <div id="emptyStateActions" style="display:none;margin-top:14px;gap:10px;justify-content:center;flex-wrap:wrap;">
+          <button class="btn btn-primary" onclick="openScanModal()">✨ 一键从 MeguLit / 扫盘批量导入</button>
+          <button class="btn" onclick="showPanel('settings')">🧰 打开工具体检</button>
+        </div>
       </div>
     </main>
   </div>
@@ -199,6 +220,20 @@
             <option value="true">开启（通过 LE 日区防乱码启动）</option>
           </select>
         </div>
+        <div class="form-row">
+          <label>单游戏独立超分档位 (Magpie)</label>
+          <select id="f_scaling_mode">
+            <option value="inherit">跟随全局默认（推荐）</option>
+            <option value="quality">精细 · CuNNy 4×24 全屏</option>
+            <option value="lite">轻量 · CuNNy Fast</option>
+            <option value="simple">省电 · Lanczos</option>
+            <option value="off">关闭超分（适合原生高分新游）</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label>MeguLit 关联条目 ID（选填，留空自动匹配）</label>
+          <input id="f_megulit_game_id" placeholder="留空自动匹配，或在扫描弹窗一键补绑" />
+        </div>
         <div class="form-row full">
           <label>备注 / 一句话安利</label>
           <input id="f_notes" placeholder="例如：已打汉化补丁 / 攻略进度..." />
@@ -221,19 +256,30 @@
     </div>
   </div>
 
-  <!-- Scan New Directories Modal -->
+  <!-- Scan & MeguLit Sync Modal (V4.1) -->
   <div id="scanModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('scanModal')">
-    <div class="modal" style="max-width:660px;">
+    <div class="modal" style="max-width:740px;">
       <button class="modal-close" onclick="closeModal('scanModal')">✕</button>
-      <div class="form-title">🔄 扫描新游戏目录</div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;flex-wrap:wrap;">
-        <span id="scanSubtitle" style="font-size:12.5px;color:var(--text-dim);">毫秒级扫描目录内尚未收录的游戏（自动跳过语音/CG素材目录）</span>
-        <div style="display:flex;gap:8px;">
-          <button class="btn btn-sm" onclick="runScan('')">🔄 重扫 E:\Galgame</button>
-          <button class="btn btn-sm btn-primary" onclick="pickAndScanDir()">📂 扫描其他目录...</button>
+      <div class="form-title">✨ 扫盘与 MeguLit 游戏库一键同步</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+        <span id="scanSubtitle" style="font-size:12.5px;color:var(--text-dim);">优先借力 MeguLit 扫盘并自动关联翻译条目，未安装时自动回退原生目录与 Steam 扫描</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-sm btn-primary" onclick="runSmartScan('megulit', false)">✨ 同步 MeguLit 库</button>
+          <button class="btn btn-sm" onclick="runSmartScan('megulit', true)">🔄 MeguLit 深度扫盘</button>
+          <button class="btn btn-sm" onclick="runSmartScan('native', false)">💻 扫本地 / Steam</button>
+          <button class="btn btn-sm" onclick="pickAndScanDir()">📂 选目录扫描...</button>
         </div>
       </div>
+      <div id="scanWarning" class="study-sub" style="color:#fcd34d;margin-bottom:8px;display:none;"></div>
       <div id="scanResults">正在扫描...</div>
+      <div id="scanBatchBar" style="display:none;align-items:center;justify-content:space-between;gap:10px;margin-top:14px;padding-top:12px;border-top:1px solid var(--border);flex-wrap:wrap;">
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button class="btn btn-sm" type="button" onclick="toggleScanSelectAll(true)">全选可用</button>
+          <button class="btn btn-sm" type="button" onclick="toggleScanSelectAll(false)">清空选择</button>
+          <span id="scanSelectedCount" class="study-sub">已选 0 项</span>
+        </div>
+        <button class="btn btn-primary" id="btnBatchImport" type="button" onclick="submitScanImport()">✅ 批量导入 / 补绑选中项</button>
+      </div>
     </div>
   </div>
 
